@@ -974,6 +974,7 @@ internal sealed class MainForm : Form
     private readonly Dictionary<BrowserLaunchPage, string> pendingBrowserWindows = new Dictionary<BrowserLaunchPage, string>();
     private readonly Action<string, string> startBrowser;
     private readonly int browserLaunchTimeout;
+    private readonly Task<string[]> wslDistributions;
     private readonly WorkspaceCommand broadcastCommand, splitRightCommand, splitDownCommand, powerShellCommand;
     private readonly WorkspaceCommand[] workspaceCommands;
     private bool autoOpenWorkspaceFavorites = true;
@@ -1053,6 +1054,12 @@ internal sealed class MainForm : Form
     {
         this.startBrowser = startBrowser;
         this.browserLaunchTimeout = browserLaunchTimeout;
+        wslDistributions = WslShell.ListDistributionsAsync();
+        wslDistributions.ContinueWith(task =>
+        {
+            var error = task.Exception;
+            Trace.WriteLine(error);
+        }, System.Threading.CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         broadcastCommand = new WorkspaceCommand("向网页聊天输入框批量发送", "仅向当前工作区的网页聊天输入框发送消息，跳过终端", ShowBroadcastDialog, Keys.Control | Keys.Shift | Keys.Enter);
         splitRightCommand = new WorkspaceCommand("新增横向窗格", "左右拆分当前窗格", () => AddLauncher(null), Keys.Control | Keys.Shift | Keys.Oemplus);
         splitDownCommand = new WorkspaceCommand("上下拆分当前窗格", "在当前窗格下方添加工具", () => AddLauncher(null, PaneSplitDirection.TopBottom));
@@ -1255,7 +1262,7 @@ internal sealed class MainForm : Form
             holder.Tag = item;
             var button = new WorkspaceTabButton { Text = item.Text, AccessibleName = item.Text, AutoEllipsis = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat, BackColor = item == selectedWorkspace ? Color.FromArgb(12, 12, 12) : Color.FromArgb(32, 32, 32), ForeColor = Color.Gainsboro, Padding = new Padding(8, 0, 4, 0), Margin = Padding.Empty, TabStop = false };
             button.FlatAppearance.BorderSize = 0; button.FlatAppearance.MouseOverBackColor = Color.FromArgb(52, 52, 52); button.FlatAppearance.MouseDownBackColor = Color.FromArgb(64, 64, 64);
-            button.Click += delegate { SelectWorkspace(item); }; tooltips.SetToolTip(button, item.Text + "\n" + String.Join("\n", item.Panes.Select(pane => pane is BrowserTile ? (((BrowserTile)pane).PrivateMode ? "隐私网页：" : "网页：") + ((BrowserTile)pane).Url : pane is TerminalTile ? "PowerShell：" + ((TerminalTile)pane).WorkingDirectory : "待创建窗格")));
+            button.Click += delegate { SelectWorkspace(item); }; tooltips.SetToolTip(button, item.Text + "\n" + String.Join("\n", item.Panes.Select(pane => pane is BrowserTile ? (((BrowserTile)pane).PrivateMode ? "隐私网页：" : "网页：") + ((BrowserTile)pane).Url : pane is TerminalTile ? ((TerminalTile)pane).DisplayName + "：" + ((TerminalTile)pane).WorkingDirectory : "待创建窗格")));
             var close = MakeTabButton("\uE8BB", item == selectedWorkspace); SetIcon(close, 10); close.Dock = DockStyle.Right; close.Width = 24; close.Click += delegate { CloseWorkspace(item); }; tooltips.SetToolTip(close, "关闭标签页"); close.AccessibleName = "关闭标签页";
             var menu = new ContextMenuStrip { Renderer = new TabMenuRenderer(), Font = Font, Padding = new Padding(0, 4, 0, 4), ImageScalingSize = new Size(16, 16) };
             var paneInfo = new ToolStripMenuItem("当前窗格") { Enabled = false }; menu.Items.Add(paneInfo);
@@ -1295,7 +1302,7 @@ internal sealed class MainForm : Form
                 openOnStartup.Enabled = saved;
                 openOnStartup.Checked = saved && bookmark.OpenOnStartup;
                 var browser = item.ActivePane as BrowserTile;
-                paneInfo.Text = browser != null ? (browser.BrowserKind == "chrome" ? "Chrome" : "Edge") + (browser.PrivateMode ? " · 隐私模式" : " · 普通模式") : item.ActivePane is TerminalTile ? "PowerShell 终端" : "待创建窗格";
+                paneInfo.Text = browser != null ? (browser.BrowserKind == "chrome" ? "Chrome" : "Edge") + (browser.PrivateMode ? " · 隐私模式" : " · 普通模式") : item.ActivePane is TerminalTile ? ((TerminalTile)item.ActivePane).DisplayName + " 终端" : "待创建窗格";
                 var activeLauncher = item.ActivePane as BrowserLauncherTile;
                 closePane.Enabled = item.Panes.Count > 0 && (activeLauncher == null || !activeLauncher.Busy);
                 closeOthers.Enabled = workspaces.Count > 1;
@@ -1376,13 +1383,13 @@ internal sealed class MainForm : Form
         var workspace = CurrentWorkspace(); if (workspace == null) return;
         AddWorkspaceLauncher(workspace, "msedge", presetUrl, direction, false);
     }
-    private BrowserLauncherTile AddWorkspaceLauncher(Workspace workspace, string browserKind, string presetUrl, PaneSplitDirection direction = PaneSplitDirection.LeftRight, bool privateMode = false, bool startupLoading = false)
+    private BrowserLauncherTile AddWorkspaceLauncher(Workspace workspace, string browserKind, string presetUrl, PaneSplitDirection direction = PaneSplitDirection.LeftRight, bool privateMode = false, bool startupLoading = false, string savedWslDistribution = null)
     {
-        var launcher = new BrowserLauncherTile(); launcher.Submit += LauncherSubmitted; launcher.Cancel += CancelLauncher;
+        var launcher = new BrowserLauncherTile(wslDistributions) { SavedWslDistribution = savedWslDistribution }; launcher.Submit += LauncherSubmitted; launcher.Cancel += CancelLauncher;
         launcher.SetBrowser(browserKind); launcher.SetPrivateMode(privateMode);
         if (!String.IsNullOrWhiteSpace(presetUrl)) launcher.SetUrl(presetUrl);
         // Establish the loading-only state before attaching the control to a visible pane.
-        if (startupLoading) launcher.SetStartupLoading("正在恢复 " + (browserKind == "powershell" ? "PowerShell" : "网页") + "…");
+        if (startupLoading) launcher.SetStartupLoading("正在恢复 " + (browserKind == WslShell.Kind ? "WSL" : launcher.IsTerminal ? "PowerShell" : "网页") + "…");
         workspace.Launchers.Add(launcher); workspace.AddPane(launcher, direction);
         if (!startupLoading && String.IsNullOrWhiteSpace(presetUrl)) launcher.FocusBrowser();
         return launcher;
@@ -1390,18 +1397,18 @@ internal sealed class MainForm : Form
     private async void LauncherSubmitted(BrowserLauncherTile launcher, string processName, string url)
     {
         var workspace = workspaces.FirstOrDefault(item => item.Launchers.Contains(launcher)); if (workspace == null || (launcher.Busy && !launcher.IsStartupLoading)) return;
+        if (processName == WslShell.Kind)
+        {
+            OpenWslPane(workspace, launcher, url);
+            return;
+        }
         if (processName == "powershell")
         {
             var directory = String.IsNullOrWhiteSpace(url) ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : Environment.ExpandEnvironmentVariables(url);
             if (!Directory.Exists(directory)) { launcher.SetError("工作目录不存在。"); return; }
-            launcher.SetBusy("正在启动 PowerShell...");
-            try
-            {
-                var terminal = new TerminalTile(directory);
-                workspace.ReplacePane(launcher, terminal); workspace.Launchers.Remove(launcher); launcher.Dispose();
-                if (workspace == selectedWorkspace) terminal.FocusTerminal();
-            }
-            catch (Exception error) { launcher.SetError("终端启动失败：" + error.Message); }
+            launcher.SetBusy("正在启动 PowerShell…");
+            try { ReplaceWithTerminal(workspace, launcher, new TerminalTile(directory)); }
+            catch (Exception error) { if (!launcher.IsDisposed) launcher.SetError("终端启动失败：" + error.Message); }
             return;
         }
         Uri parsed; if (!Uri.TryCreate(url, UriKind.Absolute, out parsed) || (parsed.Scheme != "http" && parsed.Scheme != "https")) { launcher.SetError("请输入有效的 http 或 https 地址。"); return; }
@@ -1418,6 +1425,38 @@ internal sealed class MainForm : Form
             if (!canceled()) launcher.SetError("无法将浏览器挂载到窗格，请重试。");
         }
         finally { launchLock.Release(); }
+    }
+
+    private void OpenWslPane(Workspace workspace, BrowserLauncherTile launcher, string path)
+    {
+        var directory = String.IsNullOrWhiteSpace(path) ? WslShell.Home : path;
+        var distribution = launcher.IsStartupLoading ? launcher.SavedWslDistribution : launcher.WslDistribution;
+        string command;
+        try { command = WslShell.BuildCommand(distribution, directory); }
+        catch (ArgumentException error) { launcher.SetError(error.Message); return; }
+
+        launcher.SetBusy("正在启动 WSL…");
+        launcher.WhenWslDistributionsReady(this, task =>
+        {
+            if (closing || workspace.IsDisposed || !workspace.Launchers.Contains(launcher)) return;
+            try
+            {
+                var installed = task.GetAwaiter().GetResult();
+                if (!String.IsNullOrEmpty(distribution) && !installed.Contains(distribution, StringComparer.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("未找到发行版 " + distribution + "。请选择已安装的发行版。");
+                ReplaceWithTerminal(workspace, launcher, new TerminalTile(directory, command, WslShell.Kind, distribution));
+            }
+            catch (Exception error) { if (!launcher.IsDisposed) launcher.SetError("终端启动失败：" + error.Message); }
+        });
+    }
+
+    private void ReplaceWithTerminal(Workspace workspace, BrowserLauncherTile launcher, TerminalTile terminal)
+    {
+        workspace.ReplacePane(launcher, terminal);
+        workspace.Launchers.Remove(launcher);
+        launcher.Dispose();
+        if (workspace == selectedWorkspace) terminal.FocusTerminal();
+        RefreshTabButtons();
     }
 
     private async Task MountBrowserInPane(Workspace workspace, BrowserLauncherTile launcher, string processName, Uri url, Func<bool> canceled)
@@ -1697,8 +1736,14 @@ internal sealed class MainForm : Form
             var browserPane = pane as BrowserTile;
             var launcher = pane as BrowserLauncherTile;
             if (browserPane != null && browserPane.BrowserAlive) bookmark.Panes.Add(new PaneBookmark { Browser = browserPane.BrowserKind, Url = browserPane.Url, PrivateMode = browserPane.PrivateMode });
-            else if (launcher != null) bookmark.Panes.Add(new PaneBookmark { Browser = launcher.BrowserKind, Url = launcher.Url, Launcher = true, PrivateMode = launcher.PrivateMode, Kind = launcher.BrowserKind == "powershell" ? "terminal" : "browser" });
-            else if (pane is TerminalTile) bookmark.Panes.Add(new PaneBookmark { Kind = "terminal", Browser = "powershell", WorkingDirectory = ((TerminalTile)pane).WorkingDirectory });
+            else if (launcher != null) bookmark.Panes.Add(new PaneBookmark { Browser = launcher.BrowserKind, Url = launcher.Url, Launcher = true, PrivateMode = launcher.PrivateMode,
+                Kind = launcher.IsTerminal ? "terminal" : "browser", WslDistribution = launcher.BrowserKind == WslShell.Kind ? (launcher.WslDistribution ?? launcher.SavedWslDistribution) : null });
+            else if (pane is TerminalTile)
+            {
+                var terminal = (TerminalTile)pane;
+                bookmark.Panes.Add(new PaneBookmark { Kind = "terminal", Browser = terminal.Kind, WorkingDirectory = terminal.WorkingDirectory,
+                    WslDistribution = terminal.WslDistribution });
+            }
             else { MessageBox.Show(this, "有网页窗口已退出，请稍后重试保存。", "DeskMeld"); return false; }
         }
         if (bookmark.Panes.Count == 0) bookmark.Panes.Add(new PaneBookmark { Browser = "msedge", Url = "https://chatgpt.com/", Launcher = true });
@@ -1738,9 +1783,10 @@ internal sealed class MainForm : Form
         foreach (var pane in bookmark.Panes)
         {
             if (pane == null) continue;
-            var terminal = pane.Kind == "terminal" || pane.Browser == "powershell";
-            var browserKind = terminal ? "powershell" : pane.Browser == "chrome" ? "chrome" : "msedge";
-            var launcher = AddWorkspaceLauncher(workspace, browserKind, terminal ? (pane.WorkingDirectory ?? pane.Url) : pane.Url, PaneSplitDirection.LeftRight, pane.PrivateMode, !pane.Launcher);
+            var wsl = pane.Browser == WslShell.Kind;
+            var terminal = wsl || pane.Kind == "terminal" || pane.Browser == "powershell";
+            var browserKind = wsl ? WslShell.Kind : terminal ? "powershell" : pane.Browser == "chrome" ? "chrome" : "msedge";
+            var launcher = AddWorkspaceLauncher(workspace, browserKind, terminal ? (pane.WorkingDirectory ?? pane.Url) : pane.Url, PaneSplitDirection.LeftRight, pane.PrivateMode, !pane.Launcher, wsl ? pane.WslDistribution : null);
             if (!pane.Launcher) pending.Add(launcher);
         }
         if (workspace.Panes.Count == 0) AddWorkspaceLauncher(workspace, "msedge", null);
@@ -2116,7 +2162,9 @@ internal sealed class MainForm : Form
                 {
                     var shortcut = NormalizeShortcut((Keys)key | modifiers);
                     var command = FindShortcutCommand(shortcut);
-                    if ((shortcut == PaletteShortcut || command >= 0) && IsDeskMeldForeground())
+                    if ((shortcut == PaletteShortcut || command >= 0) && IsDeskMeldForeground() &&
+                        !(TerminalTile.IsClipboardShortcut(shortcut) && selectedWorkspace != null &&
+                          selectedWorkspace.Panes.OfType<TerminalTile>().Any(tile => tile.HasTerminalKeyboardFocus)))
                     {
                         if (shortcut == PaletteShortcut)
                             NativeMethods.PostMessage(Handle, CommandPaletteMessage, IntPtr.Zero, IntPtr.Zero);
@@ -2131,6 +2179,11 @@ internal sealed class MainForm : Form
     }
     protected override void WndProc(ref Message message)
     {
+        // F10 and Alt can trigger the system menu through DefWindowProc even
+        // after the terminal has processed the key. Keep focus in the shell.
+        if (message.Msg == 0x0112 && (message.WParam.ToInt64() & 0xfff0) == 0xf100 &&
+            selectedWorkspace != null && selectedWorkspace.Panes.OfType<TerminalTile>().Any(tile => tile.ContainsFocus))
+            return;
         if (message.Msg == PanePointerMessage)
         {
             var coordinates = message.LParam.ToInt64();

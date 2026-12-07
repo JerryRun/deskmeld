@@ -14,6 +14,11 @@ internal sealed class TerminalViewConnection : ITerminalConnection
     private readonly object gate = new object();
     private readonly StringBuilder pending = new StringBuilder();
     private readonly Regex promptScrollUp = new Regex("\\x1b\\[(\\d*)S(?=\\x1b\\[(\\d+);1HPS [A-Za-z]:\\\\[^\\r\\n>]*>)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex pasteModeSequence = new Regex(
+        @"\x1b(?:c|\[!p|\[\?(?:[0-9]+;)*2004(?:;[0-9]+)*(?<mode>[hl]))|(?<partial>\x1b(?:\[(?:!|\?[0-9;]{0,64})?)?)\z",
+        RegexOptions.Compiled);
+    private string partialPasteSequence = "";
+    private bool bracketedPaste;
     private bool scheduled;
     private volatile bool disconnected;
     public event EventHandler<TerminalOutputEventArgs> TerminalOutput;
@@ -43,7 +48,38 @@ internal sealed class TerminalViewConnection : ITerminalConnection
             text = pending.ToString(); pending.Clear();
         }
         var output = TerminalOutput;
-        if (!disconnected && output != null && text.Length != 0) output(this, new TerminalOutputEventArgs(RecordPromptScrollback(text)));
+        if (disconnected || output == null || text.Length == 0) return;
+        UpdatePasteMode(text);
+        output(this, new TerminalOutputEventArgs(RecordPromptScrollback(text)));
+    }
+    private void UpdatePasteMode(string text)
+    {
+        // The pinned renderer has no paste API. Track the VT mode sent to it,
+        // including mode sequences split across ConPTY reads.
+        text = partialPasteSequence + text;
+        partialPasteSequence = "";
+        foreach (Match sequence in pasteModeSequence.Matches(text))
+        {
+            if (sequence.Groups["partial"].Success) partialPasteSequence = sequence.Value;
+            else bracketedPaste = sequence.Groups["mode"].Value == "h";
+        }
+    }
+    public void Paste(string text)
+    {
+        if (String.IsNullOrEmpty(text)) return;
+        var paste = new StringBuilder(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            char character = text[i];
+            if (character == '\n')
+            {
+                if (i == 0 || text[i - 1] != '\r') paste.Append('\r');
+            }
+            else if (character == '\r' || character == '\t' || !Char.IsControl(character)) paste.Append(character);
+        }
+        if (paste.Length == 0) return;
+        var data = paste.ToString();
+        WriteInput(bracketedPaste ? "\x1b[200~" + data + "\x1b[201~" : data);
     }
     private string RecordPromptScrollback(string text)
     {

@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed class ToolChoiceButton : Button
@@ -88,11 +89,13 @@ internal sealed class LoadingIndicator : Control
 
 internal sealed class BrowserLauncherTile : Panel
 {
+    private static readonly string[] ToolKinds = { "msedge", "chrome", "powershell", WslShell.Kind };
     private readonly RoundedCard card;
     private readonly ToolChoiceButton[] choices;
     private readonly TextBox url;
+    private readonly ComboBox distributions;
     private readonly PrivacyToggle privacy;
-    private readonly Label title, hint, fieldLabel, status, modeHint;
+    private readonly Label title, hint, fieldLabel, status, modeHint, distributionLabel;
     private readonly RoundedInput input;
     private readonly RoundedActionButton open;
     private readonly LoadingIndicator loader;
@@ -101,36 +104,50 @@ internal sealed class BrowserLauncherTile : Panel
     public bool IsStartupLoading { get { return startupLoading; } }
     private bool layingOut;
     private string kind = "msedge", browserUrl = "https://www.bing.com/", terminalDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private string wslDirectory = WslShell.Home;
+    private readonly Task<string[]> distributionTask;
     public event Action<BrowserLauncherTile, string, string> Submit;
     public event Action<BrowserLauncherTile> Cancel;
     public bool Busy { get; private set; }
-    public bool PrivateMode { get { return privacy.Checked && kind != "powershell"; } }
+    public bool PrivateMode { get { return privacy.Checked && !IsTerminal; } }
+    public bool IsTerminal { get { return kind == "powershell" || kind == WslShell.Kind; } }
     public string BrowserKind { get { return kind; } }
     public string Url { get { return url.Text.Trim(); } }
-    public BrowserLauncherTile()
+    public string WslDistribution { get { return (string)distributions.SelectedItem; } }
+    public string SavedWslDistribution { get; set; }
+    public BrowserLauncherTile(Task<string[]> distributionTask)
     {
+        this.distributionTask = distributionTask;
         BackColor = Color.FromArgb(12, 12, 12); Margin = Padding.Empty; AutoScroll = true;
         card = new RoundedCard { Size = new Size(520, 428), BackColor = Color.FromArgb(24, 24, 24), BorderColor = Color.FromArgb(48, 48, 48), Radius = 14 };
         title = Label("新建窗格", 21, Color.FromArgb(241, 243, 245));
         hint = Label("选择常用工具，放进当前工作区", 10, Color.FromArgb(156, 162, 170));
-        choices = new ToolChoiceButton[3];
-        var names = new[] { "Microsoft Edge", "Google Chrome", "PowerShell" }; var kinds = new[] { "msedge", "chrome", "powershell" };
+        choices = new ToolChoiceButton[ToolKinds.Length];
+        var names = new[] { "Microsoft Edge", "Google Chrome", "PowerShell", "WSL" };
         for (int i = 0; i < choices.Length; i++)
         {
-            var value = kinds[i]; choices[i] = new ToolChoiceButton { Text = names[i], AccessibleName = names[i], IsTerminal = i == 2, Selected = i == 0 };
+            var value = ToolKinds[i]; choices[i] = new ToolChoiceButton { Text = names[i], AccessibleName = names[i], IsTerminal = i >= 2, Selected = i == 0, TabIndex = i };
             choices[i].Click += delegate { SelectTool(value); }; card.Controls.Add(choices[i]);
         }
         fieldLabel = Label("网页地址", 10, Color.FromArgb(211, 215, 221));
-        url = new TextBox { Text = browserUrl, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 11), AccessibleName = "网页地址", TabIndex = 3 };
-        input = new RoundedInput(url) { Dock = DockStyle.None };
-        privacy = new PrivacyToggle { Font = new Font("Segoe UI", 10), TabIndex = 4 };
+        url = new TextBox { Text = browserUrl, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 11), AccessibleName = "网页地址" };
+        input = new RoundedInput(url) { Dock = DockStyle.None, TabIndex = 5 };
+        distributionLabel = Label("WSL 发行版", 10, Color.FromArgb(211, 215, 221));
+        distributions = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(38, 38, 38), ForeColor = Color.Gainsboro,
+            Font = new Font("Segoe UI", 10), AccessibleName = "WSL 发行版", TabIndex = 4, Enabled = false
+        };
+        privacy = new PrivacyToggle { Font = new Font("Segoe UI", 10), TabIndex = 6 };
         modeHint = Label("使用浏览器现有的登录状态", 9, Color.FromArgb(143, 150, 159));
         privacy.CheckedChanged += delegate { UpdateModeHint(); };
         open = new RoundedActionButton { Text = "打开网页  →", CornerRadius = 7, FillColor = Color.FromArgb(101, 177, 232), HoverColor = Color.FromArgb(129, 195, 241), DisabledColor = Color.FromArgb(57, 65, 73), TextColor = Color.FromArgb(13, 23, 30), Font = new Font("Segoe UI", 10), TabStop = true, TabIndex = 5, AccessibleName = "打开所选工具" };
         status = Label("", 9, Color.FromArgb(244, 154, 145));
+        open.TabIndex = 7;
         loader = new LoadingIndicator { Visible = false };
         loadingText = Label("正在恢复工作区…", 10, Color.FromArgb(185, 191, 198), ContentAlignment.MiddleLeft);
-        card.Controls.AddRange(new Control[] { title, hint, fieldLabel, input, privacy, modeHint, open, status, loader, loadingText }); Controls.Add(card);
+        card.Controls.AddRange(new Control[] { title, hint, distributionLabel, distributions, fieldLabel, input, privacy, modeHint, open, status, loader, loadingText }); Controls.Add(card);
         Resize += delegate { LayoutCard(); };
         open.Click += delegate { SubmitValue(); };
         url.KeyDown += delegate(object sender, KeyEventArgs e)
@@ -155,30 +172,42 @@ internal sealed class BrowserLauncherTile : Panel
             card.Size = new Size(Math.Min(360, Math.Max(220, ClientSize.Width - 32)), 104);
             card.Location = new Point(Math.Max(0, (ClientSize.Width - card.Width) / 2), Math.Max(16, (ClientSize.Height - card.Height) / 2));
             title.Visible = false; hint.Visible = false; fieldLabel.Visible = false; input.Visible = false; privacy.Visible = false; modeHint.Visible = false; open.Visible = false; status.Visible = false;
+            distributionLabel.Visible = distributions.Visible = false;
             foreach (var choice in choices) choice.Visible = false;
             loadingText.Visible = loader.Visible = true; loadingText.SetBounds(30, 0, card.Width - 60, card.Height); loader.SetBounds(4, (card.Height - 24) / 2, 24, 24);
             AutoScroll = false; AutoScrollMinSize = Size.Empty; return;
         }
         title.Visible = hint.Visible = fieldLabel.Visible = input.Visible = open.Visible = true; status.Visible = status.Text.Length > 0;
         foreach (var choice in choices) choice.Visible = true;
-        privacy.Visible = kind != "powershell"; modeHint.Visible = kind != "powershell";
+        var wsl = kind == WslShell.Kind;
+        privacy.Visible = !IsTerminal;
+        modeHint.Visible = !IsTerminal || wsl;
+        distributionLabel.Visible = distributions.Visible = wsl;
         loadingText.Visible = loader.Visible = false;
         int width = Math.Max(196, Math.Min(520, ClientSize.Width - 32)); bool compact = width < 380;
         int inset = compact ? 20 : 28, inner = width - inset * 2;
         int choicesTop = compact ? 104 : 110, rowHeight = compact ? 42 : 76;
-        int choiceBottom = choicesTop + (compact ? rowHeight * 3 + 16 : rowHeight);
+        int columns = compact ? 1 : 2;
+        int rows = (choices.Length + columns - 1) / columns;
+        int choiceBottom = choicesTop + (rowHeight + 8) * rows - 8;
+        int fieldTop = choiceBottom + (wsl ? 64 : 0);
         card.Size = new Size(width, choiceBottom + 248);
         card.Location = new Point(Math.Max(0, (ClientSize.Width - width) / 2), Math.Max(16, (ClientSize.Height - card.Height) / 2));
         title.SetBounds(inset, 24, inner, 38); hint.SetBounds(inset, 67, inner, 24);
         for (int i = 0; i < choices.Length; i++)
         {
-            int choiceWidth = (inner - 16) / 3;
-            choices[i].SetBounds(compact ? inset : inset + (choiceWidth + 8) * i, compact ? choicesTop + (rowHeight + 8) * i : choicesTop, compact ? inner : (i == 2 ? inner - 2 * (choiceWidth + 8) : choiceWidth), rowHeight);
+            int column = i % columns;
+            int choiceWidth = (inner - 8 * (columns - 1)) / columns;
+            choices[i].SetBounds(inset + (choiceWidth + 8) * column, choicesTop + (rowHeight + 8) * (i / columns),
+                column == columns - 1 ? inner - column * (choiceWidth + 8) : choiceWidth, rowHeight);
             choices[i].Compact = compact;
         }
-        fieldLabel.SetBounds(inset, choiceBottom + 22, inner, 22); input.SetBounds(inset, choiceBottom + 49, inner, 44);
-        privacy.SetBounds(inset, choiceBottom + 107, inner, 28); modeHint.SetBounds(inset, choiceBottom + 140, inner, 24);
+        distributionLabel.SetBounds(inset, choiceBottom + 16, inner, 22);
+        distributions.SetBounds(inset, choiceBottom + 42, inner, distributions.PreferredHeight);
+        fieldLabel.SetBounds(inset, fieldTop + 22, inner, 22); input.SetBounds(inset, fieldTop + 49, inner, 44);
+        privacy.SetBounds(inset, choiceBottom + 107, inner, 28); modeHint.SetBounds(inset, wsl ? fieldTop + 103 : choiceBottom + 140, inner, 24);
         open.SetBounds(inset, choiceBottom + 180, inner, 40); status.SetBounds(inset, choiceBottom + 226, inner, status.Text.Length > 0 ? 44 : 0);
+        if (wsl) { open.Top += 22; status.Top += 22; card.Height += 22; }
         if (status.Text.Length > 0) card.Height += 56;
         bool overflow = card.Height + 32 > ClientSize.Height || card.Width + 32 > ClientSize.Width;
         AutoScroll = overflow;
@@ -189,23 +218,74 @@ internal sealed class BrowserLauncherTile : Panel
     private void SelectTool(string value)
     {
         if (Busy || kind == value) return;
-        if (kind == "powershell") terminalDirectory = url.Text; else browserUrl = url.Text;
-        kind = value; bool terminal = value == "powershell";
-        url.Text = terminal ? terminalDirectory : browserUrl;
-        fieldLabel.Text = terminal ? "工作目录" : "网页地址"; url.AccessibleName = fieldLabel.Text;
-        privacy.Visible = !terminal; open.Text = terminal ? "启动 PowerShell  →" : "打开网页  →";
-        for (int i = 0; i < choices.Length; i++) { choices[i].Selected = i == (terminal ? 2 : kind == "chrome" ? 1 : 0); choices[i].Invalidate(); }
-        status.Text = ""; UpdateModeHint(); LayoutCard();
+        if (kind == WslShell.Kind) wslDirectory = url.Text;
+        else if (IsTerminal) terminalDirectory = url.Text;
+        else browserUrl = url.Text;
+        kind = value;
+        var wsl = kind == WslShell.Kind;
+        url.Text = wsl ? wslDirectory : IsTerminal ? terminalDirectory : browserUrl;
+        fieldLabel.Text = wsl ? "Linux 工作目录" : IsTerminal ? "工作目录" : "网页地址"; url.AccessibleName = fieldLabel.Text;
+        open.Text = wsl ? "启动 WSL  →" : IsTerminal ? "启动 PowerShell  →" : "打开网页  →";
+        for (int i = 0; i < choices.Length; i++) { choices[i].Selected = ToolKinds[i] == kind; choices[i].Invalidate(); }
+        status.Text = ""; UpdateLaunchAvailability(); UpdateModeHint(); LayoutCard();
+        if (wsl && IsHandleCreated) PopulateDistributions();
     }
-    private void UpdateModeHint() { modeHint.Text = kind == "powershell" ? "在所选目录中启动独立终端会话" : privacy.Checked ? "不使用普通会话的登录状态" : "使用浏览器现有的登录状态"; }
-    private void SubmitValue() { if (!Busy && Submit != null) Submit(this, kind, Url); }
+    protected override void OnHandleCreated(EventArgs args)
+    {
+        base.OnHandleCreated(args);
+        if (kind == WslShell.Kind) PopulateDistributions();
+    }
+    public void WhenWslDistributionsReady(Control owner, Action<Task<string[]>> completed)
+    {
+        distributionTask.ContinueWith(task =>
+        {
+            try
+            {
+                if (owner.IsHandleCreated && !IsDisposed)
+                    owner.BeginInvoke((Action)delegate { if (!IsDisposed) completed(task); });
+            }
+            catch (InvalidOperationException) { }
+        }, TaskScheduler.Default);
+    }
+    private void PopulateDistributions()
+    {
+        if (distributions.Items.Count > 0) return;
+        if (distributionTask.IsCompleted)
+        {
+            ApplyDistributions(distributionTask);
+            return;
+        }
+        modeHint.Text = "正在读取 WSL 发行版…";
+        WhenWslDistributionsReady(this, ApplyDistributions);
+    }
+    private void ApplyDistributions(Task<string[]> task)
+    {
+        if (distributions.Items.Count > 0) return;
+        try
+        {
+            var names = task.GetAwaiter().GetResult();
+            distributions.Items.AddRange(names);
+            var index = Array.FindIndex(names, name => String.Equals(name, SavedWslDistribution, StringComparison.OrdinalIgnoreCase));
+            distributions.SelectedIndex = Math.Max(0, index);
+            UpdateLaunchAvailability();
+            UpdateModeHint();
+        }
+        catch (Exception error) { if (kind == WslShell.Kind) modeHint.Text = error.Message; }
+    }
+    private void UpdateLaunchAvailability()
+    {
+        distributions.Enabled = !Busy && distributions.Items.Count > 0;
+        open.Enabled = !Busy && (kind != WslShell.Kind || distributions.SelectedIndex >= 0);
+    }
+    private void UpdateModeHint() { modeHint.Text = kind == WslShell.Kind ? "~ 表示发行版的主目录" : privacy.Checked ? "不使用普通会话的登录状态" : "使用浏览器现有的登录状态"; }
+    private void SubmitValue() { if (!Busy && open.Enabled && Submit != null) Submit(this, kind, Url); }
     public void SetStartupLoading(string message)
     {
         Busy = true; startupLoading = true; loadingText.Text = message; LayoutCard();
     }
     public void SetBusy(string message) { Busy = true; SetEnabled(false); if (startupLoading) loadingText.Text = message; else { status.ForeColor = Color.Silver; status.Text = message; } LayoutCard(); }
     public void SetError(string message) { Busy = false; startupLoading = false; SetEnabled(true); status.ForeColor = Color.FromArgb(244, 154, 145); status.Text = message; status.Visible = true; LayoutCard(); url.Focus(); }
-    private void SetEnabled(bool value) { url.Enabled = privacy.Enabled = open.Enabled = value; foreach (var choice in choices) choice.Enabled = value; }
+    private void SetEnabled(bool value) { url.Enabled = privacy.Enabled = value; foreach (var choice in choices) choice.Enabled = value; UpdateLaunchAvailability(); }
     public void FocusBrowser() { url.Focus(); }
     public void SetUrl(string value) { url.Text = value; }
     public void SetBrowser(string value) { SelectTool(value); }

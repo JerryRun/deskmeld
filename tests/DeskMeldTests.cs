@@ -4,6 +4,8 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -16,11 +18,41 @@ internal static class DeskMeldTests
     private static int assertions;
     [STAThread] private static int Main(string[] args)
     {
+        if (args.Contains("--keyboard-probe")) return ReadTerminalKeys();
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         NativeMethods.SetDllDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime"));
         root = Path.Combine(Path.GetTempPath(), "DeskMeld-tests-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
         try
         {
+            if (args.Contains("--terminal-clipboard"))
+            {
+                var previous = Clipboard.GetDataObject();
+                try
+                {
+                    Run("PowerShell terminal clipboard", PowerShellClipboard);
+                    Run("WSL terminal clipboard", WslClipboard);
+                }
+                finally
+                {
+                    if (previous == null) Clipboard.Clear();
+                    else Clipboard.SetDataObject(previous, true);
+                }
+                Console.WriteLine("PASS: " + assertions + " assertions");
+                return 0;
+            }
+            if (args.Contains("--wsl"))
+            {
+                Run("WSL terminal and favorite restore", WslTerminal);
+                Console.WriteLine("PASS: " + assertions + " assertions");
+                return 0;
+            }
+            if (args.Contains("--terminal-keys"))
+            {
+                Run("Native terminal keyboard input", TerminalKeyboard);
+                Run("PowerShell terminal command editing", PowerShellEditing);
+                Console.WriteLine("PASS: " + assertions + " assertions");
+                return 0;
+            }
             if (args.Contains("--restore-browser"))
             {
                 Run("Browser startup restore", () => BrowserSmoke.Run(NewRoot("restore-browser"), true));
@@ -267,6 +299,413 @@ internal static class DeskMeldTests
         Check(Wait(tile.SessionTask, 10000), "Closing terminal must finish its session task");
         Check(tile.Session.Process.HasExited, "Closing terminal must terminate its child");
         form.Dispose();
+    }
+
+    private static void WslTerminal()
+    {
+        var configuration = NewRoot("wsl-settings");
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, configuration);
+        string distribution;
+        using (var form = new MainForm())
+        {
+            var discovery = (Task<string[]>)typeof(MainForm).GetField("wslDistributions", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+            Check(discovery != null && Wait(discovery, 12000), "Discover installed WSL distributions before opening any pane");
+            var installed = discovery.GetAwaiter().GetResult();
+            distribution = installed[0];
+            Check(WslShell.BuildCommand(null, " ").EndsWith(" --cd ~"), "Default WSL opens its home directory");
+            Check(WslShell.BuildCommand(distribution, "/tmp/path with spaces").EndsWith(" --cd \"/tmp/path with spaces\""),
+                "Preserve spaces in Linux directories");
+            form.Show();
+            var first = (Workspace)Invoke(form, "CurrentWorkspace");
+            Invoke(form, "SaveWorkspaceOptions", first, true, true);
+            Invoke(form, "AddWorkspace", "WSL test");
+            var workspace = (Workspace)Invoke(form, "CurrentWorkspace");
+            var launcher = workspace.Launchers[0];
+            var queryField = typeof(BrowserLauncherTile).GetField("distributionTask", BindingFlags.Instance | BindingFlags.NonPublic);
+            Check(ReferenceEquals(queryField.GetValue(first.Launchers[0]), discovery) && ReferenceEquals(queryField.GetValue(launcher), discovery),
+                "Both launchers reuse the startup distribution query");
+            launcher.SetBrowser(WslShell.Kind);
+            var dropdown = (ComboBox)typeof(BrowserLauncherTile).GetField("distributions", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            Check(dropdown.Items.Cast<string>().SequenceEqual(installed), "Only installed distributions appear in the WSL dropdown");
+            Check(launcher.WslDistribution == distribution, "Preselect the first installed WSL distribution");
+            launcher.SetUrl("/tmp");
+            Invoke(launcher, "SubmitValue");
+            CheckWslPane(workspace, distribution, "/tmp");
+            Invoke(form, "SaveWorkspaceOptions", workspace, true, true);
+            form.Close();
+        }
+        using (var form = new MainForm())
+        {
+            form.Show();
+            var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+            Check(workspaces.Count == 2 && workspaces[0].Visible && !workspaces[1].Visible, "Keep the first favorite active when a WSL favorite restores");
+            var workspace = workspaces[1];
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!(workspace.ActivePane is TerminalTile) && watch.ElapsedMilliseconds < 12000)
+            { Application.DoEvents(); Thread.Sleep(20); }
+            Check(workspace.ActivePane is TerminalTile, "Restore the WSL pane while its workspace is inactive");
+            Invoke(form, "SelectWorkspace", workspace);
+            CheckWslPane(workspace, distribution, "/tmp");
+            form.Close();
+        }
+    }
+
+    private static void CheckWslPane(Workspace workspace, string distribution, string directory)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (!(workspace.ActivePane is TerminalTile) && watch.ElapsedMilliseconds < 12000)
+        { Application.DoEvents(); Thread.Sleep(20); }
+        var tile = workspace.ActivePane as TerminalTile;
+        Check(tile != null && tile.Kind == WslShell.Kind && tile.WslDistribution == distribution &&
+            tile.WorkingDirectory == directory, "Keep the requested distribution and Linux directory in the pane");
+        var received = new StringBuilder();
+        tile.Session.TerminalOutput += delegate(object sender, Microsoft.Terminal.Wpf.TerminalOutputEventArgs e)
+        { lock (received) received.Append(e.Data); };
+        watch.Restart();
+        while (!tile.Session.TermProcIsStarted && watch.ElapsedMilliseconds < 12000)
+        { Application.DoEvents(); Thread.Sleep(20); }
+        Check(tile.Session.TermProcIsStarted, "Start a WSL process under ConPTY");
+        ((Microsoft.Terminal.Wpf.ITerminalConnection)tile.Session).WriteInput("printf '\\nDESK%s:%s\\n' MELD_WSL \"$(pwd)\"\r");
+        Check(WaitForText(received, "DESKMELD_WSL:" + directory, 15000), "Linux shell executes in the requested directory");
+    }
+    [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint key, uint type);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr LoadKeyboardLayout(string layout, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr ActivateKeyboardLayout(IntPtr layout, uint flags);
+    [DllImport("kernel32.dll")] private static extern IntPtr GetStdHandle(int which);
+    [DllImport("kernel32.dll")] private static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+    [DllImport("kernel32.dll")] private static extern bool SetConsoleMode(IntPtr handle, uint mode);
+    [DllImport("kernel32.dll")] private static extern bool ReadConsoleInputW(IntPtr handle, out ConsoleInputRecord record, uint length, out uint read);
+
+    [StructLayout(LayoutKind.Explicit, Size = 20)]
+    private struct ConsoleInputRecord
+    {
+        [FieldOffset(0)] public ushort Type;
+        [FieldOffset(4)] public int KeyDown;
+        [FieldOffset(10)] public ushort Key;
+        [FieldOffset(14)] public ushort Character;
+        [FieldOffset(16)] public uint Modifiers;
+    }
+
+    private static int ReadTerminalKeys()
+    {
+        var input = GetStdHandle(-10);
+        uint mode;
+        if (!GetConsoleMode(input, out mode) || !SetConsoleMode(input, mode & ~0x201u)) return 1;
+        Console.WriteLine("DESKMELD_KEYBOARD_READY");
+        ConsoleInputRecord record;
+        uint read;
+        while (ReadConsoleInputW(input, out record, 1, out read) && read == 1)
+        {
+            if (record.Type != 1 || record.KeyDown == 0) continue;
+            var modifiers = ((record.Modifiers & 3) != 0 ? 1 : 0) |
+                ((record.Modifiers & 16) != 0 ? 2 : 0) | ((record.Modifiers & 12) != 0 ? 4 : 0);
+            Console.WriteLine("DESKMELD_KEY:{0}:{1}:{2}", (ConsoleKey)record.Key, modifiers, record.Character);
+        }
+        return 0;
+    }
+
+    private static void TerminalKeyboard()
+    {
+        var command = "\"" + Application.ExecutablePath + "\" --keyboard-probe";
+        WithKeyboardTerminal(command, "DESKMELD_KEYBOARD_READY", CheckTerminalKeys);
+    }
+
+    private static void PowerShellEditing()
+    {
+        var script = Path.Combine(root, "editing.ps1");
+        File.WriteAllText(script, @"Import-Module PSReadLine -ErrorAction Stop
+Set-PSReadLineOption -EditMode Windows
+function Get-DeskMeldKeyboardProbe { Set-Content -LiteralPath 'completion.txt' -Value 'OK' }
+Write-Output 'DESKMELD_SHELL_READY'
+");
+        var command = "\"" + TerminalLaunch.DefaultShell + "\" -NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -File \"" + script + "\"";
+        WithKeyboardTerminal(command, "DESKMELD_SHELL_READY", (form, tile, received) =>
+        {
+            var input = (Microsoft.Terminal.Wpf.ITerminalConnection)tile.Session;
+            // Wait for an interactive prompt before typing through ConPTY.
+            Check(WaitForText(received, "PS ", 6000), "PowerShell interactive prompt is ready");
+            input.WriteInput("Get-DeskMeldKeyb");
+            Check(WaitForText(received, "Get-DeskMeldKeyb", 6000), "PowerShell receives the completion prefix");
+            SendTerminalTestKey(Keys.Tab);
+            Check(WaitForText(received, "Get-DeskMeldKeyboardProbe", 6000), "PowerShell completes the command in the editor");
+            lock (received) received.Clear();
+            SendTerminalTestKey(Keys.Enter);
+            Check(WaitForTextFile(Path.Combine(root, "completion.txt"), "OK"), "Tab completes a PowerShell command");
+            Check(WaitForText(received, "PS ", 6000), "PowerShell is ready for the next command");
+
+            input.WriteInput("Set-Content -LiteralPath 'arrow.txt' -Value 'O'");
+            Check(WaitForText(received, "arrow.txt", 6000), "PowerShell receives the command to edit");
+            SendTerminalTestKey(Keys.Home);
+            SendTerminalTestKey(Keys.End);
+            SendTerminalTestKey(Keys.Left);
+            SendTerminalTestKey(Keys.Left);
+            SendTerminalTestKey(Keys.Right);
+            SendTerminalTestKey(Keys.Shift | Keys.K);
+            SendTerminalTestKey(Keys.Enter);
+            Check(WaitForTextFile(Path.Combine(root, "arrow.txt"), "OK"), "Cursor movement edits the PowerShell command in place");
+        });
+    }
+
+    private static void PowerShellClipboard()
+    {
+        var script = Path.Combine(root, "clipboard.ps1");
+        File.WriteAllText(script, @"Import-Module PSReadLine -ErrorAction Stop
+Set-PSReadLineOption -EditMode Windows
+function global:prompt { 'DMPS> ' }
+[Console]::Clear()
+Write-Output 'DESKMELD_COPY_TEST'
+");
+        var command = "\"" + TerminalLaunch.DefaultShell + "\" -NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -File \"" + script + "\"";
+        WithKeyboardTerminal(command, "DMPS> ", (form, tile, received) =>
+        {
+            CheckTerminalCopy(form, tile);
+            CheckTerminalPaste(form, tile, received, "'DM_PASTE:{0}' -f '你好'", "DM_PASTE:你好");
+            SendTerminalClipboardTestKey(form, tile, Keys.Enter);
+            Check(WaitForText(received, "DM_PASTE:你好", 5000), "Pasted Unicode executes in PowerShell after Enter");
+            CheckTerminalInterrupt(form, tile, received, "Write-Output ('DM_PROCESS:' + 'running'); Start-Sleep -Seconds 30", "DMPS> ");
+        });
+    }
+
+    private static void WslClipboard()
+    {
+        var discovery = WslShell.ListDistributionsAsync();
+        Check(Wait(discovery, 12000), "Discover an installed WSL distribution for the clipboard test");
+        var distribution = discovery.GetAwaiter().GetResult()[0];
+        var command = WslShell.BuildCommand(distribution, "/tmp") + " --exec /bin/bash --noprofile --norc -i";
+        WithKeyboardTerminal(command, "bash-", (form, tile, received) =>
+        {
+            var input = (Microsoft.Terminal.Wpf.ITerminalConnection)tile.Session;
+            input.WriteInput("PS1='DMWSL> '; printf '\\033[2J\\033[HDESKMELD_%s\\n' COPY_TEST\r");
+            Check(WaitForText(received, "DESKMELD_COPY_TEST", 5000), "Bash prints selectable text");
+            CheckTerminalCopy(form, tile);
+            var multiline = "printf '\\nDM_PASTE:%s\\n' '你好'\r\nprintf '\\nDM_PASTE:%s\\n' 'completion'";
+            CheckTerminalPaste(form, tile, received, multiline, "DM_PASTE:你好");
+            SendTerminalClipboardTestKey(form, tile, Keys.Enter);
+            Check(WaitForText(received, "DM_PASTE:你好", 5000) && WaitForText(received, "DM_PASTE:completion", 5000),
+                "Bash executes both pasted Unicode lines after Enter");
+            CheckTerminalInterrupt(form, tile, received, "printf '\\nDM_PROCESS:%s\\n' running; sleep 30", "DMWSL> ");
+        }, WslShell.Kind, distribution);
+    }
+
+    private static void CheckTerminalCopy(MainForm form, TerminalTile tile)
+    {
+        const string marker = "DESKMELD_COPY_TEST";
+        Clipboard.SetText("Clipboard copy test sentinel");
+        var element = System.Windows.Automation.AutomationElement.FromHandle(NativeMethods.GetFocus());
+        var pattern = (System.Windows.Automation.TextPattern)element.GetCurrentPattern(System.Windows.Automation.TextPattern.Pattern);
+        System.Windows.Rect[] bounds = null;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            Application.DoEvents();
+            var range = pattern.DocumentRange.FindText(marker, false, false);
+            bounds = range == null ? null : range.GetBoundingRectangles();
+            if (bounds != null && bounds.Length == 1 && !bounds[0].IsEmpty) break;
+            Thread.Sleep(20);
+        } while (watch.ElapsedMilliseconds < 5000);
+        Check(bounds != null && bounds.Length == 1 && !bounds[0].IsEmpty, "Copy marker is visible on one terminal row");
+        var rectangle = bounds[0];
+        var halfCell = rectangle.Width / marker.Length / 2;
+        var y = (int)(rectangle.Top + rectangle.Height / 2);
+        var cursor = Cursor.Position;
+        try
+        {
+            Cursor.Position = new Point((int)(rectangle.Left + halfCell), y);
+            NativeMethods.mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            Application.DoEvents();
+            Thread.Sleep(50);
+            Cursor.Position = new Point((int)(rectangle.Right - halfCell), y);
+            Application.DoEvents();
+            Thread.Sleep(50);
+            NativeMethods.mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            Application.DoEvents();
+            SendTerminalClipboardTestKey(form, tile, Keys.Control | Keys.C);
+        }
+        finally { Cursor.Position = cursor; }
+        Check(Clipboard.GetText() == marker, "Ctrl+C copies the selected terminal text");
+    }
+
+    private static void CheckTerminalPaste(MainForm form, TerminalTile tile, StringBuilder received, string text, string result)
+    {
+        Clipboard.SetText(text, TextDataFormat.UnicodeText);
+        SendTerminalClipboardTestKey(form, tile, Keys.Control | Keys.V);
+        Check(!WaitForText(received, result, 500), "Ctrl+V inserts text without submitting it");
+    }
+
+    private static void CheckTerminalInterrupt(MainForm form, TerminalTile tile, StringBuilder received, string command, string prompt)
+    {
+        var input = (Microsoft.Terminal.Wpf.ITerminalConnection)tile.Session;
+        Check(WaitForText(received, prompt, 5000), "Terminal prompt is ready for the interrupt test");
+        input.WriteInput(command + "\r");
+        Check(WaitForText(received, "DM_PROCESS:running", 5000), "Shell starts a long-running command");
+        lock (received) received.Clear();
+        SendTerminalClipboardTestKey(form, tile, Keys.Control | Keys.C);
+        Check(WaitForText(received, prompt, 5000), "Ctrl+C without a selection interrupts the command");
+    }
+
+    private static void SendTerminalClipboardTestKey(MainForm form, TerminalTile tile, Keys key)
+    {
+        Check(NativeMethods.GetForegroundWindow() == form.Handle && tile.HasTerminalKeyboardFocus,
+            "The terminal has keyboard focus before " + key);
+        SendTerminalTestKey(key);
+    }
+
+    private static bool WaitForTextFile(string file, string expected)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < 5000)
+        {
+            Application.DoEvents();
+            try { if (File.Exists(file) && File.ReadAllText(file).Trim() == expected) return true; }
+            catch (IOException) { }
+            Thread.Sleep(10);
+        }
+        return false;
+    }
+
+    private static void WithKeyboardTerminal(string command, string ready, Action<MainForm, TerminalTile, StringBuilder> check, string kind = "powershell", string distribution = null)
+    {
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, NewRoot(Guid.NewGuid().ToString("N")));
+        using (var form = new MainForm { WindowState = FormWindowState.Normal, Size = new Size(800, 500), TopMost = true })
+        using (var tile = new TerminalTile(root, command, kind, distribution) { Dock = DockStyle.Fill })
+        {
+            var received = new StringBuilder();
+            tile.Session.TerminalOutput += delegate(object sender, Microsoft.Terminal.Wpf.TerminalOutputEventArgs e)
+            { lock (received) received.Append(e.Data); };
+            var workspace = (Workspace)Invoke(form, "CurrentWorkspace");
+            workspace.ReplacePane(workspace.Panes[0], tile);
+            form.Show();
+            form.Activate();
+            NativeMethods.SetForegroundWindow(form.Handle);
+            Check(WaitForText(received, ready, 12000), "Terminal keyboard probe is ready");
+            if (NativeMethods.GetForegroundWindow() != form.Handle)
+            {
+                var center = form.PointToScreen(new Point(form.ClientSize.Width / 2, form.ClientSize.Height / 2));
+                var hit = NativeMethods.WindowFromPoint(new NativeMethods.NativePoint { X = center.X, Y = center.Y });
+                if (NativeMethods.IsChild(tile.Handle, hit))
+                {
+                    var cursor = Cursor.Position;
+                    try
+                    {
+                        Cursor.Position = center;
+                        NativeMethods.mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+                        NativeMethods.mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+                        Application.DoEvents();
+                    }
+                    finally { Cursor.Position = cursor; }
+                }
+            }
+            var focus = System.Diagnostics.Stopwatch.StartNew();
+            do
+            {
+                form.Activate();
+                NativeMethods.SetForegroundWindow(form.Handle);
+                tile.FocusTerminal();
+                Application.DoEvents();
+                if (NativeMethods.GetForegroundWindow() == form.Handle && NativeMethods.IsChild(tile.Handle, NativeMethods.GetFocus())) break;
+                Thread.Sleep(30);
+            } while (focus.ElapsedMilliseconds < 4000);
+            Check(NativeMethods.GetForegroundWindow() == form.Handle && NativeMethods.IsChild(tile.Handle, NativeMethods.GetFocus()),
+                "Keyboard focus is inside the foreground terminal pane");
+
+            // Foreground activation can restore the user's IME. Use an English
+            // layout for the raw-key checks, then restore the prior layout.
+            var english = LoadKeyboardLayout("00000409", 0);
+            Check(english != IntPtr.Zero, "English keyboard layout is available");
+            var previous = ActivateKeyboardLayout(english, 0);
+            Application.DoEvents();
+            try { check(form, tile, received); }
+            finally { if (previous != IntPtr.Zero) ActivateKeyboardLayout(previous, 0); }
+            form.Close();
+        }
+    }
+
+    private static void CheckTerminalKeys(MainForm form, TerminalTile tile, StringBuilder received)
+    {
+        var cases = new[] {
+            Tuple.Create(Keys.Tab, "Tab", 0, 9), Tuple.Create(Keys.Shift | Keys.Tab, "Tab", 2, 9),
+            Tuple.Create(Keys.Right, "RightArrow", 0, 0), Tuple.Create(Keys.Left, "LeftArrow", 0, 0),
+            Tuple.Create(Keys.Up, "UpArrow", 0, 0), Tuple.Create(Keys.Down, "DownArrow", 0, 0),
+            Tuple.Create(Keys.Control | Keys.Right, "RightArrow", 4, 0),
+            Tuple.Create(Keys.Alt | Keys.Left, "LeftArrow", 1, 0),
+            Tuple.Create(Keys.Home, "Home", 0, 0), Tuple.Create(Keys.End, "End", 0, 0),
+            Tuple.Create(Keys.PageUp, "PageUp", 0, 0), Tuple.Create(Keys.PageDown, "PageDown", 0, 0),
+            Tuple.Create(Keys.Insert, "Insert", 0, 0), Tuple.Create(Keys.Delete, "Delete", 0, 0),
+            Tuple.Create(Keys.Escape, "Escape", 0, 27), Tuple.Create(Keys.Back, "Backspace", 0, 8),
+            Tuple.Create(Keys.Enter, "Enter", 0, 13), Tuple.Create(Keys.F1, "F1", 0, 0),
+            Tuple.Create(Keys.F10, "F10", 0, 0), Tuple.Create(Keys.F12, "F12", 0, 0),
+            Tuple.Create(Keys.Control | Keys.A, "A", 4, 1), Tuple.Create(Keys.Control | Keys.C, "C", 4, 3),
+            Tuple.Create(Keys.A, "A", 0, 97), Tuple.Create(Keys.Shift | Keys.A, "A", 2, 65),
+            Tuple.Create(Keys.Alt | Keys.B, "B", 1, 98)
+        };
+        var failures = new List<string>();
+        foreach (var item in cases)
+        {
+            lock (received) received.Clear();
+            var focused = NativeMethods.GetFocus();
+            if (!NativeMethods.IsChild(tile.Handle, focused) || NativeMethods.GetForegroundWindow() != form.Handle)
+                throw new Exception("The test terminal lost foreground focus before " + item.Item1);
+            SendTerminalTestKey(item.Item1);
+            var expected = "DESKMELD_KEY:" + item.Item2 + ":" + item.Item3 + ":" + item.Item4;
+            if (!WaitForText(received, expected, 1200))
+            {
+                lock (received)
+                    failures.Add(item.Item1 + " expected " + expected + ", focus " + focused + " -> " + NativeMethods.GetFocus() + ", output " + received);
+            }
+        }
+        Check(failures.Count == 0, String.Join("\n", failures));
+        Console.WriteLine("PASS " + cases.Length + " real keyboard cases");
+
+        var paletteOpened = false;
+        using (var timer = new System.Windows.Forms.Timer { Interval = 25 })
+        {
+            timer.Tick += delegate
+            {
+                var palette = Application.OpenForms.OfType<CommandPaletteDialog>().FirstOrDefault();
+                if (palette == null) return;
+                paletteOpened = true;
+                palette.Close();
+            };
+            timer.Start();
+            SendTerminalTestKey(Keys.Control | Keys.Shift | Keys.P);
+            Check(paletteOpened, "The DeskMeld command palette shortcut still works with terminal focus");
+        }
+    }
+
+    private static bool WaitForText(StringBuilder received, string expected, int timeout)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < timeout)
+        {
+            Application.DoEvents();
+            lock (received) if (received.ToString().Contains(expected)) return true;
+            Thread.Sleep(10);
+        }
+        return false;
+    }
+
+    private static void SendTerminalTestKey(Keys keyData)
+    {
+        var keys = new List<Keys>();
+        if ((keyData & Keys.Control) != 0) keys.Add(Keys.ControlKey);
+        if ((keyData & Keys.Shift) != 0) keys.Add(Keys.ShiftKey);
+        if ((keyData & Keys.Alt) != 0) keys.Add(Keys.Menu);
+        keys.Add(keyData & Keys.KeyCode);
+        foreach (var key in keys) SendTerminalTestKeyEvent(key, false);
+        for (var i = keys.Count - 1; i >= 0; i--) SendTerminalTestKeyEvent(keys[i], true);
+    }
+
+    private static void SendTerminalTestKeyEvent(Keys key, bool released)
+    {
+        var scan = MapVirtualKey((uint)key, 4);
+        var flags = (scan & 0xff00) == 0xe000 ? 1u : 0u;
+        if (released) flags |= 2;
+        var input = new NativeMethods.InputEvent { Type = 1, Payload = new NativeMethods.InputPayload {
+            Keyboard = new NativeMethods.KeyboardInput { Key = (ushort)key, ScanCode = (ushort)(scan & 0xff), Flags = flags } } };
+        if (NativeMethods.SendInput(1, new[] { input }, Marshal.SizeOf(typeof(NativeMethods.InputEvent))) != 1)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Unable to send keyboard input");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < 35) { Application.DoEvents(); Thread.Sleep(3); }
     }
     private static object Invoke(object target, string name, params object[] arguments) { return target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic, null, arguments.Select(a => a.GetType()).ToArray(), null).Invoke(target, arguments); }
     private static void MainWindow()

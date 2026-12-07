@@ -59,7 +59,7 @@ docs/
 
 发布包不包含用户的 `%LOCALAPPDATA%\DeskMeld` 数据，也不包含浏览器配置文件、登录信息或聊天记录。
 
-版本号采用 `vMAJOR.MINOR.PATCH`。DeskMeld 更名版本尚未发布，旧发布版本号不变。窗口挂载和批量发送仍受浏览器更新及网站结构影响。
+版本号采用 `vMAJOR.MINOR.PATCH`。DeskMeld 自 `v0.2.0` 起使用当前名称。窗口挂载和批量发送仍受浏览器更新及网站结构影响。
 
 ## 自动验证
 
@@ -67,15 +67,24 @@ docs/
 build.cmd test
 build.cmd test --feedback --browsers
 build.cmd test --restore-browser
+build.cmd test --terminal-keys
+build.cmd test --terminal-clipboard
+build.cmd test --wsl
 ```
 
 测试在独立临时配置下运行。基础测试验证配置迁移、迁移失败重试、删除旧配置、布局和 XML 兼容，以及真实 ConPTY PowerShell 输入输出、缩放和自然退出。`--ui` 验证终端生命周期、标签页菜单和快捷键编辑。`--browsers` 启动独立临时浏览器配置，在本地测试页面验证 Cookie 隔离、Unicode 网页内容、窗口挂载和缩放。
 
 `--restore-browser` 在 Edge 和 Chrome 已运行的情况下恢复收藏，同时打开一个独立浏览器窗口，检查它不会被误挂载，并核对收藏标签顺序、保存的嵌套布局、每个窗格的网页、标签切换时的可见性和隐私 Cookie 隔离。还会验证启动超时后才出现的临时窗会被关闭。
 
+`--terminal-keys` 在前台测试窗口通过 Windows 键盘消息验证导航键、编辑键、部分功能键和组合键能到达 ConPTY，同时检查命令面板快捷键以及 PowerShell 的补全和光标编辑。
+
+`--terminal-clipboard` 需要前台桌面和装有 Bash 的 WSL 发行版。它通过鼠标选区和真实按键验证 PowerShell 与 WSL 的复制、Unicode 粘贴和 Ctrl+C 中断，还检查 Bash 的多行粘贴在按 Enter 后执行。
+
+`--wsl` 需要安装 WSL 和可交互的 Linux 发行版。它验证多个创建面板共用启动时查询的发行版列表、在指定目录运行 WSL 命令，以及在启动时恢复收藏的发行版和目录。
+
 已在本次开发的 Windows 主机上通过 `build.cmd test --feedback --browsers`：基础 33 个断言、选中窗格边缘/布局专项断言、24 轮终端标签关闭压力测试，以及 Edge/Chrome 普通与隐私会话隔离、窗口嵌入验证。系统崩溃日志显示此前的终端销毁焦点回调崩溃时间为 21:50；修复后 24 轮压力测试未产生新的崩溃事件。浏览器日志中的 Chromium 系统组件警告不作为网站兼容性通过的证据。
 
-自动验证没有模拟真实中文输入法选词、原生键盘选择/剪贴板交互、混合 DPI 或大量第三方 TUI 应用；这些仍按上面的清单人工验收。DevTools 写入 Unicode 网页内容不等同于中文输入法通过。
+自动验证没有模拟真实中文输入法选词、键盘选择文本、混合 DPI 或大量第三方 TUI 应用；这些仍按上面的清单人工验收。DevTools 写入 Unicode 网页内容不等同于中文输入法通过。
 
 ## 终端实现
 

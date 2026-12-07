@@ -15,6 +15,7 @@ public sealed class PaneBookmark
     public bool PrivateMode { get; set; }
     public string Kind { get; set; }
     public string WorkingDirectory { get; set; }
+    public string WslDistribution { get; set; }
 }
 
 public sealed class PaneLayoutBookmark

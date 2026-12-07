@@ -1,37 +1,47 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
-using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Windows.Forms.Integration;
+using System.Windows.Interop;
 using EasyWindowsTerminalControl;
 using Microsoft.Terminal.Wpf;
 
-internal sealed class TerminalTile : Panel
+internal sealed class TerminalTile : Panel, IMessageFilter
 {
     private readonly ElementHost host;
     private readonly TerminalControl terminal;
+    private readonly HwndHost keyboardTarget;
     private readonly TerminalSession session;
     private readonly TerminalViewConnection connection;
     private readonly TerminalScrollStyle scrollStyle;
     private readonly TerminalNativeLifetime nativeLifetime;
     private readonly Label status;
+    private readonly HashSet<Keys> heldClipboardKeys = new HashSet<Keys>();
     private bool started;
     private volatile bool closing;
     public string WorkingDirectory { get; private set; }
+    public string Kind { get; private set; }
+    public string WslDistribution { get; private set; }
+    public string DisplayName { get { return Kind == WslShell.Kind ? (String.IsNullOrEmpty(WslDistribution) ? "WSL" : "WSL · " + WslDistribution) : "PowerShell"; } }
     internal string TerminalFontFace { get; private set; }
     internal int TerminalFontSize { get; private set; }
     public Task SessionTask { get; private set; }
     public TerminalSession Session { get { return session; } }
+    internal bool HasTerminalKeyboardFocus { get { return !closing && keyboardTarget.Handle != IntPtr.Zero && NativeMethods.GetFocus() == keyboardTarget.Handle; } }
     internal bool ScrollbarVisible { get { return scrollStyle.IsVisible; } }
     internal double ScrollbarMaximum { get { return scrollStyle.Maximum; } }
 
-    public TerminalTile(string workingDirectory, string command = null)
+    public TerminalTile(string workingDirectory, string command = null, string kind = "powershell", string wslDistribution = null)
     {
-        WorkingDirectory = workingDirectory; BackColor = Color.FromArgb(12, 12, 12);
-        AccessibleName = "PowerShell 终端";
+        WorkingDirectory = workingDirectory; Kind = kind; WslDistribution = wslDistribution;
+        BackColor = Color.FromArgb(12, 12, 12);
+        AccessibleName = DisplayName + " 终端";
         session = new TerminalSession();
         terminal = new TerminalControl { AutoResize = true, Focusable = true };
+        keyboardTarget = (HwndHost)terminal.FindName("termContainer");
         connection = new TerminalViewConnection(session, terminal.Dispatcher, terminal);
         scrollStyle = new TerminalScrollStyle(terminal);
         nativeLifetime = new TerminalNativeLifetime(terminal);
@@ -52,8 +62,9 @@ internal sealed class TerminalTile : Panel
             {
                 try
                 {
-                    session.Start(command ?? "\"" + TerminalLaunch.DefaultShell + "\" -NoLogo", columns, rows, false, WorkingDirectory);
-                    ShowStatus("PowerShell 会话已结束；关闭此窗格可重新创建终端。");
+                    var windowsDirectory = Kind == WslShell.Kind ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : WorkingDirectory;
+                    session.Start(command ?? "\"" + TerminalLaunch.DefaultShell + "\" -NoLogo", columns, rows, false, windowsDirectory);
+                    ShowStatus(DisplayName + " 会话已结束；关闭此窗格可重新创建终端。");
                 }
                 catch (Exception error) { ShowStatus("终端启动失败：" + error.Message); }
             });
@@ -105,6 +116,64 @@ internal sealed class TerminalTile : Panel
         if (closing || !Visible || !host.IsHandleCreated) return;
         host.Focus(); terminal.Focus();
     }
+
+    protected override void OnHandleCreated(EventArgs args)
+    {
+        base.OnHandleCreated(args);
+        Application.AddMessageFilter(this);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs args)
+    {
+        Application.RemoveMessageFilter(this);
+        base.OnHandleDestroyed(args);
+    }
+
+    bool IMessageFilter.PreFilterMessage(ref Message message)
+    {
+        // Let the native terminal process keyboard messages addressed to it
+        // before WinForms/WPF interpret them as dialog navigation or accelerators.
+        if (closing || message.Msg < 0x0100 || message.Msg > 0x0105 ||
+            message.HWnd == IntPtr.Zero || message.HWnd != keyboardTarget.Handle)
+            return false;
+        if (HandleClipboardKey(message)) return true;
+        var native = new MSG { hwnd = message.HWnd, message = message.Msg, wParam = message.WParam, lParam = message.LParam };
+        TranslateMessage(ref native);
+        DispatchMessage(ref native);
+        return true;
+    }
+
+    internal static bool IsClipboardShortcut(Keys shortcut)
+    {
+        return shortcut == (Keys.Control | Keys.C) || shortcut == (Keys.Control | Keys.V);
+    }
+
+    private bool HandleClipboardKey(Message message)
+    {
+        var key = (Keys)message.WParam.ToInt32();
+        if (key != Keys.C && key != Keys.V) return false;
+        if (message.Msg == 0x0101 || message.Msg == 0x0105) return heldClipboardKeys.Remove(key);
+        if (message.Msg != 0x0100) return false;
+        // Consumed key presses must also consume repeats, especially after copying clears the selection.
+        if ((message.LParam.ToInt64() & (1L << 30)) != 0) return heldClipboardKeys.Contains(key);
+        heldClipboardKeys.Remove(key);
+        if (!IsClipboardShortcut(key | ModifierKeys)) return false;
+
+        var selection = key == Keys.C ? terminal.GetSelectedText() : null;
+        if (key == Keys.C && String.IsNullOrEmpty(selection)) return false;
+        heldClipboardKeys.Add(key);
+        try
+        {
+            if (key == Keys.C) Clipboard.SetText(selection, TextDataFormat.UnicodeText);
+            else connection.Paste(Clipboard.GetText(TextDataFormat.UnicodeText));
+        }
+        catch (ExternalException) { System.Media.SystemSounds.Beep.Play(); }
+        return true;
+    }
+
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref MSG message);
+    [DllImport("user32.dll", EntryPoint = "DispatchMessageW")] private static extern IntPtr DispatchMessage(ref MSG message);
+
     public void Shutdown()
     {
         if (closing) return;
