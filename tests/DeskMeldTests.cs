@@ -1,0 +1,434 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using System.Xml.Serialization;
+using EasyWindowsTerminalControl;
+
+internal static class DeskMeldTests
+{
+    private static string root;
+    private static int assertions;
+    [STAThread] private static int Main(string[] args)
+    {
+        Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+        NativeMethods.SetDllDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime"));
+        root = Path.Combine(Path.GetTempPath(), "DeskMeld-tests-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
+        try
+        {
+            if (args.Contains("--restore-browser"))
+            {
+                Run("Browser startup restore", () => BrowserSmoke.Run(NewRoot("restore-browser"), true));
+                return 0;
+            }
+            if (args.Contains("--menus"))
+            {
+                Run("Independent favorite and startup options", MainWindow);
+                Run("Editing a command shortcut", CommandShortcut);
+                Console.WriteLine("PASS: " + assertions + " assertions");
+                return 0;
+            }
+            if (args.Contains("--floe"))
+            {
+                Run("Floe terminal launch", FloeTerminalLaunch);
+                Console.WriteLine("PASS: " + assertions + " assertions");
+                return 0;
+            }
+            Run("Configuration migration", Migration);
+            Run("Migration retry and cleanup", MigrationRetry);
+            Run("Nested layout and XML roundtrip", Layout);
+            Run("Malformed and legacy layouts", InvalidLayout);
+            Run("Windows PowerShell font preferences", FontPreferences);
+            Run("DeskMeld launch request validation", TerminalLaunchArguments);
+            Run("ConPTY PowerShell output and resize", Pty);
+            if (args.Contains("--ui"))
+            {
+                Run("Embedded terminal lifecycle", TerminalLifecycle);
+                Run("Independent favorite and startup options", MainWindow);
+                Run("Editing a command shortcut", CommandShortcut);
+            }
+            if (args.Contains("--feedback"))
+            {
+                Run("Pane selection borders", FeedbackRegression.Borders);
+                Run("Tabs and creation UI", () => FeedbackRegression.TabsAndLauncher(root));
+                Run("Terminal scrollbar", () => FeedbackRegression.Scrollbar(root));
+                Run("Terminal close stress", () => FeedbackRegression.CloseStress(root));
+            }
+            if (args.Contains("--browsers")) Run("Browser privacy and embedding", () => BrowserSmoke.Run(NewRoot("browsers")));
+            Console.WriteLine("PASS: " + assertions + " assertions"); return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 1; }
+        finally
+        {
+            try { foreach (var file in Directory.GetFiles(root, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal); Directory.Delete(root, true); } catch { }
+        }
+    }
+    private static void Run(string label, Action test) { test(); Console.WriteLine("PASS " + label); }
+    private static void FontPreferences()
+    {
+        var font = TerminalPreferences.ReadFontSettings(@"{
+          // Settings copied from a Terminal with a different default shell.
+          ""defaultProfile"": ""wsl"", ""backgroundImage"": ""https://example.org/a/*b*/"",
+          ""profiles"": { ""defaults"": {""font"": {""face"": ""Consolas"", ""size"": 13,}},
+            ""list"": [ {""guid"":""wsl"",""font"":{""face"":""Other Font"",""size"":20}},
+              {""guid"":""ps"", ""commandline"":""powershell.exe -NoLogo"", ""font"":{""size"":14,}}, ]},}");
+        Check(font.Item1 == "Consolas" && font.Item2 == 14, "Inherit defaults then Windows PowerShell overrides, without using WSL settings");
+        font = TerminalPreferences.ReadFontSettings(@"{""profiles"":{""list"":[{""guid"":""{61c54bbd-c2c6-5271-96e7-009a87ff44bf}"",""fontFace"":""Cascadia Code"",""fontSize"":16}]}}");
+        Check(font.Item1 == "Cascadia Code" && font.Item2 == 16, "Recognize built-in PowerShell profile and legacy font settings");
+    }
+    private static void TerminalLaunchArguments()
+    {
+        var script = Path.Combine(NewRoot("launch"), "ssh helper.ps1");
+        File.WriteAllText(script, "Write-Host 'ready'");
+        var request = TerminalLaunch.Parse(new[] { TerminalLaunch.Option, "split-down", "test server", root, TerminalLaunch.DefaultShell, script });
+        Check(request.Placement == "split-down" && request.Title == "test server", "Preserve the requested pane placement and title");
+        Check(request.WorkingDirectory == root && request.Command.Contains("-NoExit -ExecutionPolicy Bypass -File"), "Run the trusted SSH helper in the requested directory");
+        Check(request.Command.Contains("\"" + script + "\""), "Quote helper paths containing spaces");
+        bool invalidPlacement = false;
+        try { TerminalLaunch.Parse(new[] { TerminalLaunch.Option, "tab-right", "x", root, TerminalLaunch.DefaultShell, "" }); }
+        catch (ArgumentException) { invalidPlacement = true; }
+        Check(invalidPlacement, "Reject unsupported placement values");
+    }
+    private static void Check(bool value, string message) { assertions++; if (!value) throw new Exception(message); }
+    private static string NewRoot(string name) { var path = Path.Combine(root, name); Directory.CreateDirectory(path); return path; }
+    private static void Migration()
+    {
+        var path = NewRoot("migration"); var old = Path.Combine(path, "AgentDock"); var current = Path.Combine(path, "DeskMeld"); Directory.CreateDirectory(old);
+        File.WriteAllText(Path.Combine(old, "favorites.txt"), "测试收藏|https://example.org/");
+        File.WriteAllText(Path.Combine(old, "workspaces.xml"), "<saved-layout />"); File.WriteAllText(Path.Combine(old, "settings.txt"), "123\n456\nFalse");
+        AppConfiguration.MigrateLegacyConfiguration(path);
+        Check(!Directory.Exists(old), "Empty legacy directory must be removed");
+        Check(File.ReadAllText(Path.Combine(current, "favorites.txt")).Contains("测试收藏"), "Unicode favorites must survive");
+        Check(File.Exists(Path.Combine(current, "workspaces.xml")), "Workspace configuration must migrate");
+        Check(File.ReadAllText(Path.Combine(current, "settings.txt")).EndsWith("False"), "Settings must survive");
+        File.WriteAllText(Path.Combine(current, "favorites.txt"), "new favorites"); Directory.CreateDirectory(old);
+        File.WriteAllText(Path.Combine(old, "favorites.txt"), "outdated"); File.WriteAllText(Path.Combine(old, "keep.me"), "unrelated");
+        AppConfiguration.MigrateLegacyConfiguration(path);
+        Check(File.ReadAllText(Path.Combine(current, "favorites.txt")) == "new favorites", "Do not overwrite new settings");
+        Check(!File.Exists(Path.Combine(old, "favorites.txt")) && File.Exists(Path.Combine(old, "keep.me")), "Clean known files only");
+        File.Delete(Path.Combine(current, "favorites.txt")); File.WriteAllText(Path.Combine(old, "favorites.txt"), "outdated");
+        AppConfiguration.MigrateLegacyConfiguration(path);
+        Check(!File.Exists(Path.Combine(current, "favorites.txt")), "One-time migration must not resurrect deleted data");
+    }
+    private static void MigrationRetry()
+    {
+        var path = NewRoot("retry"); var old = Path.Combine(path, "AgentDock"); var current = Path.Combine(path, "DeskMeld");
+        Directory.CreateDirectory(old); Directory.CreateDirectory(Path.Combine(current, "settings.txt"));
+        File.WriteAllText(Path.Combine(old, "favorites.txt"), "first"); File.WriteAllText(Path.Combine(old, "settings.txt"), "settings");
+        bool failed = false;
+        try { AppConfiguration.MigrateLegacyConfiguration(path); } catch (IOException) { failed = true; }
+        Check(failed, "Interrupted migration should report failure");
+        Check(File.Exists(Path.Combine(old, "favorites.txt")), "No cleanup before all copies succeed");
+        Check(!File.Exists(Path.Combine(current, ".migrated-AgentDock")), "Do not mark failed copy complete");
+        Check(Directory.GetFiles(current, "*.tmp").Length == 0, "Temporary copies must be cleaned");
+        Directory.Delete(Path.Combine(current, "settings.txt"));
+        File.WriteAllText(Path.Combine(current, "favorites.txt"), "current");
+        AppConfiguration.MigrateLegacyConfiguration(path);
+        Check(File.ReadAllText(Path.Combine(current, "favorites.txt")) == "current", "Retry preserves current data");
+        Check(!Directory.Exists(old) && File.ReadAllText(Path.Combine(current, "settings.txt")) == "settings", "Retry must complete");
+        var intermediate = Path.Combine(path, "WebPane"); Directory.CreateDirectory(intermediate); File.WriteAllText(Path.Combine(intermediate, "favorites.txt"), "intermediate");
+        AppConfiguration.MigrateLegacyConfiguration(path);
+        Check(!Directory.Exists(intermediate), "Intermediate product configuration must be cleaned");
+    }
+    private static Workspace ThreePanes(out Panel a, out Panel b, out Panel c)
+    {
+        var workspace = new Workspace("Test") { Size = new Size(1000, 600), Dock = DockStyle.None };
+        a = new Panel(); b = new Panel(); c = new Panel();
+        workspace.AddPane(a); workspace.AddPane(b); workspace.AddPane(c, PaneSplitDirection.TopBottom);
+        return workspace;
+    }
+    private static void Layout()
+    {
+        Panel a, b, c;
+        using (var w = ThreePanes(out a, out b, out c))
+        {
+            Check(a.Left == 0 && a.Height == 600, "Left leaf spans full height");
+            Check(b.Left == c.Left && b.Bottom < c.Top, "Right subtree stacks vertically");
+            Check(a.Right < b.Left && c.Right == 1000 && c.Bottom == 600, "No overlaps or outer gutters");
+            var saved = w.SaveLayout(); saved.Ratio = 0.7; saved.Second.Ratio = 0.3;
+            Check(w.RestoreLayout(saved), "Nested layout can restore");
+            Check(Math.Abs(a.Width - 699) <= 1, "Custom split ratio is applied");
+            w.Size = new Size(1200, 800);
+            Check(Math.Abs(a.Width - 839) <= 1, "Resizing preserves proportional allocation");
+            var bookmark = new WorkspaceBookmark { Name = "Test", Layout = w.SaveLayout(), Panes = new List<PaneBookmark> { new PaneBookmark { Browser = "msedge", PrivateMode = true }, new PaneBookmark { Kind = "terminal", Browser = "powershell", WorkingDirectory = root }, new PaneBookmark { Browser = "chrome" } } };
+            var serializer = new XmlSerializer(typeof(WorkspaceBookmark)); var text = new StringWriter(); serializer.Serialize(text, bookmark);
+            var loaded = (WorkspaceBookmark)serializer.Deserialize(new StringReader(text.ToString()));
+            Check(loaded.Panes[0].PrivateMode && loaded.Panes[1].Kind == "terminal", "Pane modes survive XML roundtrip");
+            Check(loaded.Layout.Second.Direction == PaneSplitDirection.TopBottom && loaded.Layout.Ratio == 0.7, "Nested structure and ratios survive XML");
+            var replacement = new Panel(); w.ReplacePane(b, replacement); b.Dispose();
+            Check(w.Panes[1] == replacement && replacement.Top == 0 && replacement.Left == c.Left, "Launcher replacement retains its leaf");
+            w.RemovePane(c); c.Dispose();
+            Check(replacement.Height == 800 && w.SaveLayout().Second.PaneIndex == 1, "Closing leaf collapses only its branch");
+            w.RemovePane(a); a.Dispose();
+            Check(replacement.Bounds == w.Canvas.ClientRectangle && w.Canvas.Controls.Count == 1, "Removing last branch removes its divider");
+        }
+    }
+    private static void InvalidLayout()
+    {
+        Panel a, b, c;
+        using (var w = ThreePanes(out a, out b, out c))
+        {
+            Check(!w.RestoreLayout(null), "Legacy bookmark uses linear fallback");
+            Check(Math.Abs(a.Width - b.Width) <= 5 && Math.Abs(b.Width - c.Width) <= 5, "Legacy panes restore equally");
+            var malformed = w.SaveLayout(); malformed.Second.First.PaneIndex = 0;
+            Check(!w.RestoreLayout(malformed), "Reject duplicate leaves");
+            malformed = w.SaveLayout(); malformed.Ratio = Double.NaN;
+            Check(!w.RestoreLayout(malformed), "Reject non-finite ratios");
+            w.Size = new Size(2, 2); w.LayoutPanes();
+            Check(w.Panes.All(p => p.Width >= 0 && p.Height >= 0), "Tiny windows have nonnegative geometry");
+        }
+    }
+    private static void Pty()
+    {
+        var session = new TerminalSession();
+        session.TerminalOutput += delegate(object sender, Microsoft.Terminal.Wpf.TerminalOutputEventArgs e)
+        {
+            if (e.Data.Contains("[c")) ((Microsoft.Terminal.Wpf.ITerminalConnection)session).WriteInput("\x1b[?1;0c");
+            if (e.Data.Contains("[6n")) ((Microsoft.Terminal.Wpf.ITerminalConnection)session).WriteInput("\x1b[1;1R");
+        };
+        session.TermReady += delegate { session.Resize(100, 35); };
+        var command = "\"" + Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe") + "\" -NoLogo -NoProfile";
+        session.TermReady += delegate { ((Microsoft.Terminal.Wpf.ITerminalConnection)session).WriteInput("Write-Output 'DESKMELD_PTY_OK'; Write-Output ([char]0x4E2D); exit\r"); };
+        var task = Task.Run(() => session.Start(command, 80, 24, true, root));
+        if (!Wait(task, 15000)) { var pendingOutput = session.GetConsoleText(); try { session.StopExternalTermOnly(); } catch { } throw new Exception("ConPTY did not finish: " + pendingOutput); }
+        task.GetAwaiter().GetResult();
+        var output = session.GetConsoleText();
+        Check(output.Contains("DESKMELD_PTY_OK"), "ConPTY must capture real PowerShell output");
+        Check(output.Contains("中"), "ConPTY output is Unicode");
+        Check(session.Process.HasExited, "PowerShell child exits");
+    }
+    private static bool Wait(Task task, int milliseconds)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (!task.IsCompleted && watch.ElapsedMilliseconds < milliseconds) { Application.DoEvents(); Thread.Sleep(20); }
+        return task.IsCompleted;
+    }
+    private static void FloeTerminalLaunch()
+    {
+        var directory = NewRoot("floe");
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+        using (var form = new MainForm())
+        {
+            form.Show();
+            var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+            foreach (var placement in new[] { "new-tab", "split-right", "split-down" })
+            {
+                var script = Path.Combine(directory, placement + " launch.ps1");
+                var marker = placement + ".txt";
+                File.WriteAllText(script, "Set-Content -LiteralPath '" + marker + "' -Value 'FLOE_TERMINAL_OK'");
+                var request = TerminalLaunch.Parse(new[] { TerminalLaunch.Option, placement, "Floe test", directory, "powershell.exe", script });
+                var opened = form.QueueTerminalLaunch(request);
+                Check(Wait(opened, 8000), placement + " request should complete");
+                Check(opened.Result == 0, placement + " request returned " + opened.Result);
+
+                var workspace = workspaces.Last();
+                var terminal = (TerminalTile)workspace.ActivePane;
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var markerPath = Path.Combine(directory, marker);
+                while (!File.Exists(markerPath) && watch.ElapsedMilliseconds < 15000) { Application.DoEvents(); Thread.Sleep(20); }
+                Check(File.Exists(markerPath), placement + " should run the PowerShell script in the requested directory");
+                Check(workspaces.Count == 2, placement + " should preserve the existing workspaces");
+                if (placement == "split-right")
+                    Check(terminal.Left >= workspace.Panes[0].Right, "Right split goes beside the active pane");
+                if (placement == "split-down")
+                    Check(terminal.Top >= workspace.Panes[1].Bottom, "Down split goes below the active pane");
+            }
+            form.Close();
+        }
+    }
+    private static void TerminalLifecycle()
+    {
+        var form = new Form { Size = new Size(700, 400), StartPosition = FormStartPosition.CenterScreen, Text = "DeskMeld terminal verification" };
+        var tile = new TerminalTile(root) { Dock = DockStyle.Fill };
+        var received = new System.Text.StringBuilder();
+        tile.Session.TerminalOutput += delegate(object sender, Microsoft.Terminal.Wpf.TerminalOutputEventArgs e) { lock (received) received.Append(e.Data); };
+        form.Controls.Add(tile); form.Show();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while ((tile.Session.Process == null || !tile.Session.TermProcIsStarted) && watch.ElapsedMilliseconds < 15000) { Application.DoEvents(); Thread.Sleep(20); }
+        Check(tile.Session.Process != null && !tile.Session.Process.HasExited, "Embedded terminal starts PowerShell");
+        tile.Visible = false; Application.DoEvents(); tile.Visible = true; Application.DoEvents();
+        Check(!tile.Session.Process.HasExited, "Hiding workspace keeps terminal session alive");
+        form.Size = new Size(900, 520); Application.DoEvents();
+        var ready = System.Diagnostics.Stopwatch.StartNew();
+        while (ready.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(20); }
+        ((Microsoft.Terminal.Wpf.ITerminalConnection)tile.Session).WriteInput("Write-Output 'DESKMELD_INTERACTIVE_OK'\r");
+        ready.Restart();
+        while (ready.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(20); }
+        string captured; lock (received) captured = received.ToString();
+        File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "terminal-capture.txt"), captured);
+        Check(captured.Contains("DESKMELD_INTERACTIVE_OK"), "Interactive command output must reach the terminal renderer");
+        Capture(form, "terminal.png");
+        tile.Dispose();
+        Check(Wait(tile.SessionTask, 10000), "Closing terminal must finish its session task");
+        Check(tile.Session.Process.HasExited, "Closing terminal must terminate its child");
+        form.Dispose();
+    }
+    private static object Invoke(object target, string name, params object[] arguments) { return target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic, null, arguments.Select(a => a.GetType()).ToArray(), null).Invoke(target, arguments); }
+    private static void MainWindow()
+    {
+        var directory = NewRoot("ui");
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+        File.WriteAllLines(Path.Combine(directory, "settings.txt"), new[] { "196795", "196621", "True", "True", "240" });
+        var workspacesField = typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic);
+        var tabsField = typeof(MainForm).GetField("tabButtons", BindingFlags.Instance | BindingFlags.NonPublic);
+        var menuField = typeof(MainForm).GetField("favorites", BindingFlags.Instance | BindingFlags.NonPublic);
+        using (var form = new MainForm())
+        {
+            form.WindowState = FormWindowState.Normal; form.Size = new Size(1100, 700); form.Show(); Application.DoEvents();
+            var tabStrip = (FlowLayoutPanel)tabsField.GetValue(form);
+            Check(tabStrip.FlowDirection == FlowDirection.LeftToRight, "Old vertical settings have no effect");
+            var workspaces = (List<Workspace>)workspacesField.GetValue(form);
+            Invoke(form, "SetWorkspaceName", workspaces[0], "Favorite only");
+            Application.DoEvents();
+            Check(!TabMenuEnabled(tabStrip, 0, "启动时打开"), "Startup is disabled before favoriting");
+            ClickTabMenu(tabStrip, 0, "收藏标签页");
+            Invoke(form, "AddWorkspace", "Removed favorite"); Application.DoEvents();
+            ClickTabMenu(tabStrip, 1, "收藏标签页");
+            Check(TabMenuEnabled(tabStrip, 1, "启动时打开"), "Adding a favorite enables startup");
+            ClickTabMenu(tabStrip, 1, "启动时打开");
+            ClickTabMenu(tabStrip, 1, "取消收藏");
+            Check(workspaces.Count == 2 && !workspaces[1].IsDisposed, "Unfavoriting leaves the current tab open");
+            Check(!TabMenuEnabled(tabStrip, 1, "启动时打开"), "Unfavoriting disables startup");
+            Invoke(form, "AddWorkspace", "Startup favorite"); Application.DoEvents();
+            ClickTabMenu(tabStrip, 2, "收藏标签页");
+            ClickTabMenu(tabStrip, 2, "启动时打开");
+            var savedTabs = (ToolStripMenuItem)((ContextMenuStrip)menuField.GetValue(form)).Items.Cast<ToolStripItem>().Single(item => item.Text == "已收藏标签页");
+            Check(savedTabs.DropDownItems.Count == 2 && savedTabs.DropDownItems[0].Text == "Favorite only", "Only favorites appear in the dropdown");
+            var about = ((ContextMenuStrip)menuField.GetValue(form)).Items.Cast<ToolStripItem>().Single(item => item.Text == "关于 DeskMeld");
+            using (var closeAbout = new System.Windows.Forms.Timer { Interval = 120 })
+            {
+                string link = null;
+                closeAbout.Tick += delegate
+                {
+                    var dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(item => item.Text == "关于 DeskMeld");
+                    if (dialog == null) return;
+                    var projectLink = dialog.Controls.OfType<LinkLabel>().SingleOrDefault();
+                    if (projectLink != null) link = projectLink.Text;
+                    var picture = (Bitmap)dialog.Controls.OfType<PictureBox>().Single().Image;
+                    Check(picture.GetPixel(70, 100).B > 180, "About uses the original logo image");
+                    var close = dialog.Controls.OfType<Button>().Single();
+                    Check(close.Text == "关闭" && close.ForeColor.R > 190 && close.BackColor.R < 80, "About close label is visible on the dark button");
+                    dialog.Close();
+                };
+                closeAbout.Start();
+                about.PerformClick();
+                Check(link == "https://github.com/JerryRun/deskmeld", "About opens and shows the project URL");
+            }
+            var splitRight = GetWorkspaceCommand(form, "splitRightCommand");
+            Check(Invoke(form, "ApplyCommandShortcut", splitRight, Keys.Control | Keys.Shift | Keys.P) != null, "Reject a shortcut reserved for the palette");
+            Check(Invoke(form, "ApplyCommandShortcut", splitRight, Keys.Control | Keys.Alt | Keys.K) == null, "Save an available shortcut");
+            form.Close();
+        }
+        using (var restarted = new MainForm())
+        {
+            var restored = (List<Workspace>)workspacesField.GetValue(restarted);
+            Check(restored.Count == 1 && restored[0].Text == "Startup favorite", "Unfavoriting removes automatic startup");
+            Check(GetWorkspaceCommand(restarted, "splitRightCommand").Shortcut == (Keys.Control | Keys.Alt | Keys.K), "Reload the edited shortcut after restarting");
+        }
+    }
+    private static bool TabMenuEnabled(FlowLayoutPanel tabs, int index, string text)
+    {
+        var menu = tabs.Controls[index].ContextMenuStrip;
+        menu.Show(tabs.Controls[index], new Point(0, 32));
+        Application.DoEvents();
+        var enabled = menu.Items.Cast<ToolStripItem>().Single(item => item.Text == text && item.Visible).Enabled;
+        menu.Close();
+        Application.DoEvents();
+        return enabled;
+    }
+    private static void ClickTabMenu(FlowLayoutPanel tabs, int index, string text)
+    {
+        var menu = tabs.Controls[index].ContextMenuStrip;
+        menu.Show(tabs.Controls[index], new Point(0, 32));
+        Application.DoEvents();
+        menu.Items.Cast<ToolStripItem>().Single(item => item.Text == text && item.Visible).PerformClick();
+        menu.Close();
+        Application.DoEvents();
+    }
+    private static void CommandShortcut()
+    {
+        bool executed = false;
+        Keys saved = Keys.None;
+        var commands = new[] { new WorkspaceCommand("示例", "快捷键编辑测试", () => { executed = true; }) };
+        using (var form = new Form())
+        using (var palette = new CommandPaletteDialog(commands, (name, shortcut) => { saved = shortcut; return null; }))
+        using (var timer = new System.Windows.Forms.Timer { Interval = 120 })
+        {
+            bool opened = false;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            timer.Tick += delegate
+            {
+                var editor = Application.OpenForms.OfType<ShortcutSettingsDialog>().FirstOrDefault();
+                if (editor != null)
+                {
+                    Check(!((Button)editor.AcceptButton).Enabled, "An empty shortcut cannot be saved");
+                    editor.Activate();
+                    editor.Controls.OfType<TextBox>().Single().Focus();
+                    typeof(ShortcutSettingsDialog).GetMethod("ProcessCmdKey", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(editor, new object[] { new Message(), Keys.Control | Keys.Alt | Keys.Enter });
+                    ((Button)editor.AcceptButton).PerformClick();
+                    return;
+                }
+                if (!opened)
+                {
+                    opened = true;
+                    var list = palette.Controls.OfType<ListBox>().Single();
+                    typeof(CommandPaletteDialog).GetMethod("HandleCommandClick", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(palette, new object[] { list, new MouseEventArgs(MouseButtons.Left, 1, 24, 16, 0) });
+                    var buttons = palette.Controls.OfType<Button>().ToArray();
+                    Check(buttons.Length == 2 && buttons.All(button => button.Text.Length == 0 && button.Image != null), "Palette actions display icons");
+                    var edit = buttons.Single(button => button.AccessibleName.StartsWith("编辑快捷键"));
+                    Check(edit.Enabled, "A command without a shortcut can be edited");
+                    edit.PerformClick();
+                }
+                else if (saved != Keys.None || watch.ElapsedMilliseconds > 5000) palette.Close();
+            };
+            form.Show(); timer.Start(); palette.ShowDialog(form); timer.Stop();
+            Check(saved == (Keys.Control | Keys.Alt | Keys.Enter), "The shortcut button captures modified Enter");
+            Check(!executed && palette.SelectedCommand == null, "Editing a shortcut does not execute its command");
+            form.Close();
+        }
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, NewRoot("command-shortcuts"));
+        var downShortcut = Keys.Control | Keys.Alt | Keys.K;
+        var powerShellShortcut = Keys.Control | Keys.Shift | Keys.F8;
+        using (var form = new MainForm())
+        {
+            var splitDown = GetWorkspaceCommand(form, "splitDownCommand");
+            var powerShell = GetWorkspaceCommand(form, "powerShellCommand");
+            Check(splitDown.Shortcut == Keys.None && powerShell.Shortcut == Keys.None, "Both commands start without a shortcut");
+            Check(Invoke(form, "ApplyCommandShortcut", splitDown, downShortcut) == null, "Save a shortcut for the down split");
+            Check(Invoke(form, "ApplyCommandShortcut", powerShell, downShortcut) != null, "Reject a shortcut already assigned to the down split");
+            Check(Invoke(form, "ApplyCommandShortcut", powerShell, powerShellShortcut) == null, "Save a shortcut to open PowerShell");
+        }
+        using (var form = new MainForm())
+        {
+            form.Show();
+            var workspace = (Workspace)Invoke(form, "CurrentWorkspace");
+            var keyHandler = typeof(MainForm).GetMethod("ProcessCmdKey", BindingFlags.Instance | BindingFlags.NonPublic);
+            Check((bool)keyHandler.Invoke(form, new object[] { new Message(), downShortcut }), "Restarted app handles the saved down shortcut");
+            Check(workspace.Panes.Count == 2 && workspace.SaveLayout().Direction == PaneSplitDirection.TopBottom, "The down shortcut creates a vertical split");
+            Check((bool)keyHandler.Invoke(form, new object[] { new Message(), powerShellShortcut }), "Restarted app handles the saved PowerShell shortcut");
+            Check(workspace.ActivePane is TerminalTile, "The PowerShell shortcut opens a terminal pane");
+            form.Close();
+        }
+    }
+
+    private static WorkspaceCommand GetWorkspaceCommand(MainForm form, string name)
+    {
+        return (WorkspaceCommand)typeof(MainForm).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+    }
+    private static void Capture(Form form, string name)
+    {
+        Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots"));
+        using (var bitmap = new Bitmap(form.Width, form.Height))
+        {
+            using (var graphics = Graphics.FromImage(bitmap)) graphics.CopyFromScreen(form.Location, Point.Empty, form.Size);
+            bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots", name));
+        }
+    }
+}

@@ -1,5 +1,5 @@
 # Build outputs
-AgentDock.exe
+DeskMeld.exe
 *.pdb
 *.obj
 *.tmp
@@ -14,3 +14,16 @@ release/
 *.vs/
 *.vscode/
 *.Zone.Identifier
+
+# Restored terminal dependencies and test outputs
+.cache/
+.packages/
+runtime/
+tests/*.exe
+tools/RestoreTerminal.exe
+DeskMeldTests.exe
+DeskMeldTests.exe.config
+
+# Local UI regression output
+/screenshots/
+/terminal-capture.txt

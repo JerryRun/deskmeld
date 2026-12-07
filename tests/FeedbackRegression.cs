@@ -1,0 +1,237 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Terminal.Wpf;
+
+internal static class FeedbackRegression
+{
+    private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+    private static object Call(object target, string name, params object[] args)
+    {
+        return target.GetType().GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance, null, args.Select(a => a.GetType()).ToArray(), null).Invoke(target, args);
+    }
+    private static T Field<T>(object target, string name) { return (T)target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(target); }
+    private static void Pump(int milliseconds) { var watch = Stopwatch.StartNew(); while (watch.ElapsedMilliseconds < milliseconds) { Application.DoEvents(); Thread.Sleep(10); } }
+    private static void Until(Func<bool> condition, int timeout, string message) { var watch = Stopwatch.StartNew(); while (!condition() && watch.ElapsedMilliseconds < timeout) Pump(20); Check(condition(), message); }
+    private static void Capture(Form form, string name)
+    {
+        form.Activate(); NativeMethods.SetForegroundWindow(form.Handle); Pump(200);
+        Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots"));
+        using (var bitmap = new Bitmap(form.Width, form.Height))
+        {
+            using (var graphics = Graphics.FromImage(bitmap)) graphics.CopyFromScreen(form.Location, Point.Empty, form.Size);
+            bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots", name));
+        }
+    }
+    public static void Borders()
+    {
+        using (var form = new Form { Size = new Size(1000, 700), TopMost = true })
+        using (var workspace = new Workspace("Borders"))
+        {
+            form.Controls.Add(workspace);
+            var a = new Panel { BackColor = Color.White }; var b = new Panel { BackColor = Color.White }; var c = new Panel { BackColor = Color.White };
+            workspace.AddPane(a); workspace.AddPane(b); workspace.AddPane(c, PaneSplitDirection.TopBottom);
+            form.Show(); Pump(100);
+            var blue = Color.FromArgb(76, 194, 255).ToArgb(); var gray = Color.FromArgb(184, 191, 203).ToArgb();
+            foreach (var active in new[] { b, c, a })
+            {
+                workspace.ActivePane = active; Pump(30);
+                using (var bitmap = new Bitmap(workspace.Width, workspace.Height))
+                {
+                    workspace.DrawToBitmap(bitmap, workspace.ClientRectangle);
+                    Check(bitmap.GetPixel(a.Right, b.Top + 20).ToArgb() == (active == b || active == a ? blue : gray), "Top half of ancestor separator must match only the adjacent active pane");
+                    Check(bitmap.GetPixel(a.Right, c.Top + 20).ToArgb() == (active == c || active == a ? blue : gray), "Bottom half of ancestor separator must match only the adjacent active pane");
+                    Check(bitmap.GetPixel(b.Left + 20, b.Bottom).ToArgb() == (active == a ? gray : blue), "Highlight selected pane internal horizontal edge");
+                    Check(bitmap.GetPixel(0, 0).ToArgb() != blue && bitmap.GetPixel(bitmap.Width - 1, bitmap.Height - 1).ToArgb() != blue, "Never highlight outer work area edges");
+                }
+            }
+            workspace.ActivePane = c; Capture(form, "selected-pane-edges.png"); form.Close();
+        }
+        Console.WriteLine("PASS selected pane edge segments and no outer highlight");
+    }
+    public static void TabsAndLauncher(string root)
+    {
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Public | BindingFlags.Static).SetValue(null, Path.Combine(root, "feedback-ui"));
+        using (var form = new MainForm())
+        {
+            form.WindowState = FormWindowState.Normal; form.Size = new Size(1150, 760); form.Show(); Pump(100);
+            var workspaces = Field<List<Workspace>>(form, "workspaces");
+            var initialStrip = Field<FlowLayoutPanel>(form, "tabButtons"); var initialActions = Field<Panel>(form, "tabActions");
+            var initialHolder = initialStrip.Controls.Cast<Control>().Single(control => control.Tag == workspaces[0]);
+            Check(Math.Abs(initialActions.Left - initialHolder.Right - initialHolder.Margin.Right) <= 2, "Workspace actions follow the last tab while there is spare room");
+            var launcher = workspaces[0].Launchers[0]; Capture(form, "new-pane-refined.png");
+            launcher.SetStartupLoading("正在恢复测试工作区…");
+            Check(Field<ToolChoiceButton[]>(launcher, "choices").All(choice => !choice.Visible), "Startup recovery hides the new-pane choices");
+            Check(Field<LoadingIndicator>(launcher, "loader").Visible, "Startup recovery displays a loading indicator");
+            launcher.SetError("测试完成");
+            launcher.SetBrowser("powershell"); Check(launcher.BrowserKind == "powershell", "Terminal tool selection"); Capture(form, "new-terminal-refined.png");
+            launcher.SetBrowser("chrome"); launcher.SetPrivateMode(true); Check(launcher.PrivateMode, "Privacy toggle");
+            launcher.Size = new Size(300, 620); launcher.PerformLayout();
+            var card = launcher.Controls[0]; Check(card.Width <= launcher.ClientSize.Width, "Creation card fits a narrow pane");
+            Call(form, "AddLauncher", (string)"https://example.org/", PaneSplitDirection.TopBottom); Pump(100);
+            Call(form, "ClosePane", workspaces[0]); Pump(100);
+            for (int i = 0; i < 11; i++) Call(form, "AddWorkspace", "工作区 " + (i + 2));
+            Pump(100); var strip = Field<FlowLayoutPanel>(form, "tabButtons"); var actions = Field<Panel>(form, "tabActions");
+            Check(strip.Controls.Count == 12, "All twelve workspaces have a tab header");
+            Check(strip.Controls.Cast<Control>().All(c => c.Width < 180), "Headers shrink when there are many workspaces");
+            Check(strip.Controls.Cast<Control>().All(c => c.Right <= strip.ClientSize.Width), "All tab headers fit before action controls");
+            Check(strip.Controls.Cast<Control>().OfType<Panel>().Where(c => c.Tag is Workspace).SelectMany(holder => holder.Controls.OfType<Button>()).Where(button => button.AccessibleName != "关闭标签页").All(button => !button.AutoEllipsis), "Narrow workspace titles do not use ellipses");
+            Check(strip.Controls.Cast<Control>().OfType<Panel>().Where(c => c.Tag is Workspace).All(holder => holder.Controls.OfType<Button>().Any(button => button.Text == ((Workspace)holder.Tag).Text && button.Width >= 24)), "Workspace names remain represented as tabs when the bar is full");
+            var rootPanel = (TableLayoutPanel)form.Controls[0]; var header = (TableLayoutPanel)rootPanel.GetControlFromPosition(0, 0); var captions = (FlowLayoutPanel)header.GetControlFromPosition(1, 0);
+            Check(captions.Padding.Left >= 58, "Window caption group leaves a draggable gap after workspace actions");
+            Check(actions.Visible && actions.Right == actions.Parent.ClientSize.Width, "Workspace actions pin to the right when the tab strip fills");
+            Capture(form, "tabs-twelve.png");
+            form.Size = new Size(780, 650); Pump(100);
+            Check(strip.Controls.Cast<Control>().All(c => c.Right <= strip.ClientSize.Width), "Headers adapt to window resize");
+            Check(strip.Controls.Cast<Control>().OfType<Panel>().Where(c => c.Tag is Workspace).All(holder => holder.Controls.OfType<Button>().Any(button => button.Text == ((Workspace)holder.Tag).Text)), "Narrow title text remains associated with each workspace");
+            Check(actions.Controls.Cast<Control>().All(c => c.Visible && c.Right <= actions.Width), "Both actions stay visible in a narrow window");
+            Check(!workspaces.Last().Launchers[0].HorizontalScroll.Visible, "Narrow window with a fitting card must not have a stale horizontal scrollbar");
+            CheckSelectedTabVisible(form, workspaces.Last());
+            for (int i = 0; i < 4; i++) Call(form, "AddWorkspace", "新增工作区 " + (i + 13));
+            Pump(150);
+            Check(workspaces.Count == 16, "Workspaces can continue to be added after the tab strip reaches its minimum width");
+            CheckSelectedTabVisible(form, workspaces.Last());
+            Capture(form, "tabs-twelve-narrow.png");
+            var lastHolder = strip.Controls[strip.Controls.Count - 1];
+            ((Button)lastHolder.Controls.Cast<Control>().First(c => c.AccessibleName == "关闭标签页")).PerformClick(); Pump(100);
+            Check(workspaces.Count == 15, "Closing through actual tab button works after overflow");
+            form.Close(); Pump(100);
+        }
+        Console.WriteLine("PASS refined launcher, narrow layout, adaptive tab widths and reserved actions");
+    }
+    private static void CheckSelectedTabVisible(MainForm form, Workspace selected)
+    {
+        var strip = Field<FlowLayoutPanel>(form, "tabButtons"); var viewport = Field<Panel>(form, "tabViewport");
+        var holder = strip.Controls.Cast<Control>().Single(control => control.Tag == selected);
+        var visible = viewport.RectangleToScreen(viewport.ClientRectangle);
+        var backward = Field<Button>(form, "tabBackward"); var forward = Field<Button>(form, "tabForward");
+        if (backward.Visible) { visible.X += backward.Width; visible.Width -= backward.Width; }
+        if (forward.Visible) visible.Width -= forward.Width;
+        var tab = holder.RectangleToScreen(holder.ClientRectangle);
+        Check(visible.Width > 0 && visible.IntersectsWith(tab), "The newly selected last tab stays visible after overflow");
+    }
+    public static void Scrollbar(string root)
+    {
+        using (var form = new Form { Size = new Size(900, 600), TopMost = true, Text = "DeskMeld terminal scrollbar test" })
+        {
+            var tile = new TerminalTile(root) { Dock = DockStyle.Fill };
+            Check(!tile.ScrollbarVisible, "An unopened terminal has no scrollbar");
+            form.Controls.Add(tile); form.Show();
+            Until(() => tile.Session.TermProcIsStarted, 15000, "Terminal starts"); Pump(1500);
+            Check(!tile.ScrollbarVisible, "A fresh PowerShell prompt does not show an empty scrollbar");
+            var terminal = Field<TerminalControl>(tile, "terminal");
+            ((ITerminalConnection)tile.Session).WriteInput("function prompt { $global:DeskMeldPromptCounter++; \"PS $PWD [$global:DeskMeldPromptCounter]> \" }\r");
+            Pump(500);
+            for (int i = 0; i < 4; i++) { ((ITerminalConnection)tile.Session).WriteInput("\r"); Pump(100); }
+            Check(!tile.ScrollbarVisible, "A few blank Enter presses do not show a scrollbar before the screen fills");
+            for (int i = 4; i < 80; i++) { ((ITerminalConnection)tile.Session).WriteInput("\r"); Pump(70); }
+            Pump(500);
+            var bar = (System.Windows.Controls.Primitives.ScrollBar)terminal.FindName("scrollbar");
+            Check(tile.ScrollbarMaximum > 10, "Empty prompts create native scrollback history");
+            Capture(form, "terminal-enter-prompts.png");
+            bar.ApplyTemplate();
+            var promptTrack = (System.Windows.Controls.Primitives.Track)bar.Template.FindName("PART_Track", bar);
+            int promptContentBefore = TerminalContentHash(form);
+            DragThumbToTop(promptTrack); Pump(200);
+            Check(bar.Value < bar.Maximum / 4, "The native scrollbar moves through prompt-only scrollback");
+            Check(TerminalContentHash(form) != promptContentBefore, "Prompt-only scrollback restores earlier PowerShell prompts");
+            Capture(form, "terminal-enter-history-top.png");
+            var container = terminal.FindName("termContainer");
+            container.GetType().GetMethod("UserScroll", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(container, new object[] { (int)bar.Maximum });
+            Pump(200);
+            var beforeCommand = tile.ScrollbarMaximum;
+            ((ITerminalConnection)tile.Session).WriteInput("123123\r");
+            Until(() => tile.ScrollbarMaximum > beforeCommand, 10000, "A typed command followed by Enter adds to scrollback");
+            Pump(300);
+            ((ITerminalConnection)tile.Session).WriteInput("1..100 | ForEach-Object { Write-Output ('output line ' + $_) }\r");
+            Until(() => tile.ScrollbarMaximum > 80, 15000, "Command output creates native terminal scrollback"); Pump(300);
+            Capture(form, "terminal-thin-scrollbar.png");
+            var fontPreference = TerminalPreferences.GetFont();
+            Check(tile.TerminalFontFace == fontPreference.Item1 && tile.TerminalFontSize == fontPreference.Item2, "The saved Windows PowerShell font family and size are applied");
+            var containerHost = terminal.FindName("termContainer") as System.Windows.Interop.HwndHost;
+            var element = System.Windows.Automation.AutomationElement.FromHandle(containerHost.Handle);
+            object pattern;
+            Check(element.TryGetCurrentPattern(System.Windows.Automation.TextPattern.Pattern, out pattern), "Terminal exposes rendered text font information");
+            var range = ((System.Windows.Automation.TextPattern)pattern).DocumentRange;
+            Check(Convert.ToString(range.GetAttributeValue(System.Windows.Automation.TextPattern.FontNameAttribute)) == fontPreference.Item1, "Rendered terminal font family matches Windows PowerShell");
+            bar.ApplyTemplate();
+            var track = (System.Windows.Controls.Primitives.Track)bar.Template.FindName("PART_Track", bar);
+            Check(track != null && track.Thumb.ActualHeight > 0, "Native terminal scrollbar has a working track and thumb");
+            var handle = (System.Windows.Controls.Border)track.Thumb.Template.FindName("Handle", track.Thumb);
+            Check(Math.Abs(handle.ActualWidth - 2) < 0.1, "The idle scrollbar thumb is a two-pixel line like Windows Terminal");
+            Check(bar.Maximum > 50, "Repeated prompts produce a useful scrollback range");
+            int before = TerminalContentHash(form);
+            var thumb = track.Thumb;
+            DragThumbToTop(track); Pump(250);
+            Check(bar.Value < bar.Maximum / 4, "Dragging the real thumb scrolls to the top of the buffer");
+            Check(TerminalContentHash(form) != before, "Dragging changes the terminal content, not only the thumb position");
+            Capture(form, "terminal-scrolled-top.png");
+            tile.Shutdown(); form.Controls.Remove(tile); tile.Dispose();
+            Until(() => tile.SessionTask.IsCompleted, 10000, "Terminal shutdown finishes");
+            form.Close();
+        }
+        Console.WriteLine("PASS auto-hidden terminal scrollbar and scrollback thumb");
+    }
+    private static void DragThumbToTop(System.Windows.Controls.Primitives.Track track)
+    {
+        var thumb = track.Thumb;
+        var start = thumb.PointToScreen(new System.Windows.Point(thumb.ActualWidth / 2, thumb.ActualHeight / 2));
+        var end = track.PointToScreen(new System.Windows.Point(track.ActualWidth / 2, 0));
+        NativeMethods.SetCursorPos((int)start.X, (int)start.Y); NativeMethods.mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); Pump(30);
+        for (int step = 1; step <= 12; step++) { NativeMethods.SetCursorPos((int)start.X, (int)(start.Y + (end.Y - start.Y) * step / 12)); Pump(20); }
+        NativeMethods.mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
+    private static int TerminalContentHash(Form form)
+    {
+        // Compare only text rows, away from the mouse, scrollbar and blinking cursor.
+        var area = new Rectangle(form.PointToScreen(new Point(20, 50)), new Size(Math.Max(1, form.ClientSize.Width - 40), 140));
+        using (var bitmap = new Bitmap(area.Width, area.Height))
+        {
+            using (var graphics = Graphics.FromImage(bitmap)) graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
+            int hash = 17;
+            unchecked { for (int y = 0; y < bitmap.Height; y += 2) for (int x = 0; x < bitmap.Width; x += 2) hash = hash * 31 + bitmap.GetPixel(x, y).ToArgb(); }
+            return hash;
+        }
+    }
+    public static void CloseStress(string root)
+    {
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Public | BindingFlags.Static).SetValue(null, Path.Combine(root, "stress-ui"));
+        var sessions = new List<TerminalTile>();
+        using (var form = new MainForm())
+        {
+            form.WindowState = FormWindowState.Normal; form.Size = new Size(1000, 650); form.Show(); Pump(100);
+            var workspaces = Field<List<Workspace>>(form, "workspaces");
+            for (int i = 0; i < 24; i++)
+            {
+                Call(form, "AddWorkspace", "Close stress " + i); Pump(10);
+                var workspace = workspaces.Last(); var launcher = workspace.Launchers[0];
+                launcher.SetBrowser("powershell"); launcher.SetUrl(root);
+                Call(form, "LauncherSubmitted", launcher, "powershell", root);
+                var terminal = workspace.Panes.OfType<TerminalTile>().Single(); sessions.Add(terminal);
+                if (i % 3 != 0)
+                {
+                    Until(() => terminal.Session.TermProcIsStarted, 15000, "Stress terminal starts");
+                    ((ITerminalConnection)terminal.Session).WriteInput("while ($true) { Write-Output 'DeskMeld close stress'; Start-Sleep -Milliseconds 5 }\r");
+                    Pump(100);
+                }
+                if (i % 3 == 2) { Call(form, "SelectWorkspace", workspaces[0]); Pump(10); }
+                var strip = Field<FlowLayoutPanel>(form, "tabButtons"); Pump(10);
+                var holder = strip.Controls.Cast<Control>().Single(c => c.Tag == workspace);
+                var close = holder.Controls.OfType<Button>().Single(c => c.AccessibleName == "关闭标签页"); close.PerformClick(); Pump(10);
+                Check(!workspaces.Contains(workspace), "Closed terminal workspace must be removed");
+                Console.WriteLine("PASS terminal close cycle " + (i + 1));
+            }
+            form.Close(); Pump(50);
+        }
+        Until(() => sessions.All(t => t.SessionTask == null || t.SessionTask.IsCompleted), 15000, "All closed terminal tasks must finish");
+        Check(sessions.All(t => t.Session.Process == null || t.Session.Process.HasExited), "No closed terminal process is left running");
+        Console.WriteLine("PASS 24 close cycles: immediate startup, live output, and inactive workspaces");
+    }
+}

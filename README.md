@@ -1,93 +1,57 @@
-# AgentDock
+# DeskMeld
 
-AgentDock 是一个 Windows 桌面工作台：参考 Windows Terminal 的标签页交互，在一个主窗口中横向挂载多个 Edge 或 Chrome 网页窗口，用于同时使用多个 AI Agent Chat。
+DeskMeld 是一个 Windows 工作台。它把常用网页和 PowerShell 放在同一个窗口里，让你按任务组织标签页，在一个标签页内并排查看和操作多个工具。
 
-## 功能
+例如，可以把项目文档、运维后台和 PowerShell 放在同一标签页，把日常办公网页放在另一个标签页。收藏常用布局后，下次可以直接打开整组窗格。
 
-- Windows Terminal 风格的标签页、收藏下拉菜单和无系统标题栏布局
-- 每个标签页支持多个横向浏览器窗格，窗格宽度自动均分
-- 支持 Microsoft Edge 和 Google Chrome 的 `--app` 模式
-- 浏览器网页保留自己的登录状态、免费额度和多模态能力，不使用 iframe 或 API
-- 标签页右键菜单支持重命名、收藏、关闭窗格、关闭标签页和关闭其他标签
-- 收藏保存标签名称、浏览器类型和启动网址，可恢复多窗格工作区
-- 命令面板支持自定义快捷键和向当前标签页所有窗格批量发送消息
-- 主窗口最大化时保留 Windows 任务栏；批量输入框不创建独立任务栏图标
-- 主窗口关闭时会隐藏并关闭由 AgentDock 挂载的浏览器窗口
+## 获取与运行
 
-## 下载运行
+在 [GitHub Releases](https://github.com/JerryRun/deskmeld/releases) 查找 DeskMeld 的 Windows x64 ZIP。完整解压后运行 `DeskMeld.exe`，保留同目录的 `DeskMeld.exe.config` 和 `runtime` 文件夹。也可以从源码构建。
 
-从 GitHub Releases 下载 `AgentDock-v0.1.1-win-x64.zip`，解压后运行 `AgentDock.exe`。
+运行需要 .NET Framework 4.8 和 64 位 Windows（Windows 10 1809 或更新版本，或 Windows 11）。打开网页窗格需要安装 Microsoft Edge 或 Google Chrome。
 
-程序默认最大化，但不会覆盖系统任务栏。点击顶部 `+` 新建标签页，点击下拉按钮可以打开收藏、创建横向窗格或进入命令面板。
+## 使用工作区
 
-新建窗格后，先选择 Edge 或 Chrome，再输入网址并按回车。浏览器启动后会自动隐藏地址栏和浏览器标签栏，并挂载到当前窗格。
+1. 点击顶部标签栏的 **＋** 新建工作区，选择 Edge、Chrome 或 PowerShell，填入网页地址或工作目录。
+2. 点击要拆分的窗格，从顶部下拉菜单或标签页右键菜单选择**左右拆分当前窗格**或**上下拆分当前窗格**。可以继续拆分任一窗格，拖动分隔线调整大小，双击分隔线恢复均分。
+3. 右击标签页，选择**收藏标签页**来保存网页地址、浏览模式、终端工作目录和分屏比例。已收藏的标签可以单独勾选**启动时打开**。取消收藏也会取消该标签的启动恢复。
 
-## 快捷键
+普通网页窗格沿用已安装浏览器的登录状态，隐私窗格使用浏览器自身的隐私会话。切换工作区时，运行中的 PowerShell 会话会继续执行。
 
-| 快捷键 | 操作 |
+## 命令与快捷键
+
+| 默认快捷键 | 功能 |
 | --- | --- |
 | `Ctrl+Shift+P` | 打开命令面板 |
-| `Ctrl+Shift++` | 新增横向窗格，支持主键盘和数字小键盘加号 |
-| `Ctrl+Shift+Enter` | 打开批量提问框，向当前标签页所有窗格发送消息 |
-| `Ctrl+Shift+T` | 新建标签页 |
+| `Ctrl+Shift+T` | 新建工作区 |
+| `Ctrl+Shift++` | 左右拆分当前窗格 |
+| `Ctrl+Shift+Enter` | 打开当前工作区的网页聊天批量发送窗口 |
 
-命令面板中可以点击快捷键区域录入新的组合键。批量发送会使用 Windows UI Automation 查找网页输入框和发送按钮；无法确认目标控件时会跳过该页面并提示，不会盲目点击网页中的其他控件。
+在命令面板中单击选中命令，按 Enter、双击或点击运行图标执行。选中命令后点击铅笔图标或按 F2，可以新增或修改快捷键。
+
+## 从 Floe 打开终端
+
+在 [Floe](https://github.com/JerryRun/floe) 的托盘菜单中打开 **DeskMeld 设置**，选择 `DeskMeld.exe`，再将 SSH 默认终端设为 DeskMeld。Floe 可以在 DeskMeld 的新标签页、当前窗格右侧或下方打开 PowerShell 和 SSH 会话。SSH 认证沿用 Floe 会话中的配置。
+
+## 升级与本地数据
+
+DeskMeld 将收藏和设置保存在 `%LOCALAPPDATA%\DeskMeld`。首次运行时会迁移已知的旧版收藏和设置。已有 DeskMeld 配置优先，迁移完成后会移除已处理的旧配置文件。
+
+工作区收藏恢复的是启动网址、终端工作目录和布局。浏览器登录信息由浏览器管理，终端历史遵循 PowerShell 的配置。
 
 ## 从源码构建
 
-### 环境要求
-
-- Windows 10 或 Windows 11
-- Microsoft .NET Framework 4.x 的 C# 编译器 `csc.exe`
-- Microsoft Edge 或 Google Chrome
-
-### 构建
-
-在 Windows 命令提示符中进入仓库目录并运行：
+在 Windows 上运行以下命令。首次构建会下载并校验终端依赖。
 
 ```bat
 build.cmd
+build.cmd test
 ```
 
-构建输出为 `AgentDock.exe`。脚本使用系统 .NET Framework 编译器和仓库中的 `AgentDock.ico`，不需要 NuGet 或联网下载依赖。
+构建输出为 `DeskMeld.exe`。打包和测试选项见 [构建与验收](docs/BUILD.md)，版本变化见 [更新记录](CHANGELOG.md)。
 
-也可以使用 PowerShell：
+## 兼容性与许可
 
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\build.cmd
-.\AgentDock.exe
-```
+DeskMeld 在窗格中挂载新启动的浏览器窗口。浏览器弹窗、下载窗口和开发者工具可能单独打开。网页聊天批量发送依赖站点的输入框结构，兼容性因网站而异。
 
-## 数据和隐私
-
-AgentDock 只负责启动、挂载和排列本机浏览器窗口。网页内容、登录凭据和聊天记录由浏览器自己的用户配置文件管理，程序不会调用 AI 服务 API，也不会上传消息。
-
-本地工作区数据保存在 `%LOCALAPPDATA%\AgentDock`：
-
-- `favorites.txt`：网址收藏
-- `workspaces.xml`：标签页收藏和窗格布局
-- `settings.txt`：快捷键设置
-
-收藏保存的是启动网址，不包含网页内部导航后的地址、网页聊天内容或登录凭据。
-
-## 已知限制
-
-- 浏览器窗口挂载依赖 Win32 `SetParent`，属于非官方窗口组合方式，浏览器更新可能影响兼容性。
-- 浏览器弹窗、下载窗口和开发者工具通常会在主窗口外单独打开。
-- 不同 AI 网站的 DOM 和无障碍控件结构不同，批量发送功能无法保证适配所有网站。
-- 程序需要在 Windows 桌面会话中运行；不支持 Windows Sandbox、服务进程或无交互会话。
-
-## 项目结构
-
-```text
-AgentDock.cs       主程序和 Win32/UI Automation 逻辑
-AgentDock.ico      应用多尺寸图标
-AgentDock-icon.png 图标预览图
-build.cmd          Windows 本地构建脚本
-docs/BUILD.md      构建、测试和发布说明
-```
-
-## 许可证
-
-当前仓库尚未声明开源许可证。除非仓库后续加入许可证文件，否则请不要将代码作为已授权的开源软件再分发。
+DeskMeld 采用 [MIT 许可证](LICENSE)。随包分发的第三方组件适用各自的许可证，详见 [第三方组件](third-party/README.md)。
