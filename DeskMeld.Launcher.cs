@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Threading.Tasks;
@@ -100,6 +101,13 @@ internal sealed class BrowserLauncherTile : Panel
     private readonly RoundedActionButton open;
     private readonly LoadingIndicator loader;
     private readonly Label loadingText;
+    private readonly RoundedCard bookmarkCard;
+    private readonly Label bookmarkTitle, bookmarkHint;
+    private readonly BookmarkTree bookmarks;
+    private readonly List<BrowserBookmarkNode> bookmarkRoots = new List<BrowserBookmarkNode>();
+    private Task<List<BrowserBookmarkNode>> bookmarkTask;
+    private string bookmarkTaskKind;
+    private int bookmarkLoadVersion, bookmarkAppliedVersion = -1;
     private bool startupLoading;
     public bool IsStartupLoading { get { return startupLoading; } }
     private bool layingOut;
@@ -147,7 +155,13 @@ internal sealed class BrowserLauncherTile : Panel
         open.TabIndex = 7;
         loader = new LoadingIndicator { Visible = false };
         loadingText = Label("正在恢复工作区…", 10, Color.FromArgb(185, 191, 198), ContentAlignment.MiddleLeft);
-        card.Controls.AddRange(new Control[] { title, hint, distributionLabel, distributions, fieldLabel, input, privacy, modeHint, open, status, loader, loadingText }); Controls.Add(card);
+        bookmarkCard = new RoundedCard { BackColor = Color.FromArgb(20, 20, 20), BorderColor = Color.FromArgb(48, 48, 48), Radius = 10, Visible = false };
+        bookmarkTitle = Label("浏览器收藏夹", 10, Color.FromArgb(211, 215, 221));
+        bookmarkHint = Label("", 9, Color.FromArgb(143, 150, 159));
+        bookmarks = new BookmarkTree { TabIndex = 0 };
+        bookmarks.BookmarkSelected += delegate(string value) { url.Text = value; };
+        bookmarkCard.Controls.Add(bookmarkTitle); bookmarkCard.Controls.Add(bookmarkHint); bookmarkCard.Controls.Add(bookmarks);
+        card.Controls.AddRange(new Control[] { title, hint, distributionLabel, distributions, fieldLabel, input, privacy, modeHint, open, status, loader, loadingText, bookmarkCard }); Controls.Add(card);
         Resize += delegate { LayoutCard(); };
         open.Click += delegate { SubmitValue(); };
         url.KeyDown += delegate(object sender, KeyEventArgs e)
@@ -155,6 +169,7 @@ internal sealed class BrowserLauncherTile : Panel
             if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; SubmitValue(); }
             else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; if (!Busy && Cancel != null) Cancel(this); }
         };
+        ReloadBookmarks();
         LayoutCard();
     }
     private static Label Label(string text, float size, Color color, ContentAlignment align = ContentAlignment.MiddleLeft) { return new Label { Text = text, AutoSize = false, Font = new Font("Segoe UI", size), ForeColor = color, TextAlign = align, AutoEllipsis = true }; }
@@ -173,6 +188,7 @@ internal sealed class BrowserLauncherTile : Panel
             card.Location = new Point(Math.Max(0, (ClientSize.Width - card.Width) / 2), Math.Max(16, (ClientSize.Height - card.Height) / 2));
             title.Visible = false; hint.Visible = false; fieldLabel.Visible = false; input.Visible = false; privacy.Visible = false; modeHint.Visible = false; open.Visible = false; status.Visible = false;
             distributionLabel.Visible = distributions.Visible = false;
+            bookmarkCard.Visible = false;
             foreach (var choice in choices) choice.Visible = false;
             loadingText.Visible = loader.Visible = true; loadingText.SetBounds(30, 0, card.Width - 60, card.Height); loader.SetBounds(4, (card.Height - 24) / 2, 24, 24);
             AutoScroll = false; AutoScrollMinSize = Size.Empty; return;
@@ -184,8 +200,16 @@ internal sealed class BrowserLauncherTile : Panel
         modeHint.Visible = !IsTerminal || wsl;
         distributionLabel.Visible = distributions.Visible = wsl;
         loadingText.Visible = loader.Visible = false;
-        int width = Math.Max(196, Math.Min(520, ClientSize.Width - 32)); bool compact = width < 380;
-        int inset = compact ? 20 : 28, inner = width - inset * 2;
+        int available = Math.Max(196, ClientSize.Width - 32);
+        const int bookmarkWidth = 196, bookmarkGap = 12;
+        bool withBookmarks = !IsTerminal && available >= 560;
+        int formWidth = withBookmarks ? Math.Min(520, available - 48 - bookmarkWidth - bookmarkGap) : Math.Min(520, available);
+        if (withBookmarks && formWidth < 320) withBookmarks = false;
+        if (!withBookmarks) formWidth = Math.Min(520, available);
+        bool compact = formWidth < (withBookmarks ? 336 : 380);
+        int inset = compact ? 20 : 28, inner = formWidth - inset * 2;
+        int formLeft = withBookmarks ? inset + bookmarkWidth + bookmarkGap : 0;
+        int width = withBookmarks ? formLeft + formWidth : formWidth;
         int choicesTop = compact ? 104 : 110, rowHeight = compact ? 42 : 76;
         int columns = compact ? 1 : 2;
         int rows = (choices.Length + columns - 1) / columns;
@@ -193,22 +217,30 @@ internal sealed class BrowserLauncherTile : Panel
         int fieldTop = choiceBottom + (wsl ? 64 : 0);
         card.Size = new Size(width, choiceBottom + 248);
         card.Location = new Point(Math.Max(0, (ClientSize.Width - width) / 2), Math.Max(16, (ClientSize.Height - card.Height) / 2));
-        title.SetBounds(inset, 24, inner, 38); hint.SetBounds(inset, 67, inner, 24);
+        title.SetBounds(formLeft + inset, 24, inner, 38); hint.SetBounds(formLeft + inset, 67, inner, 24);
         for (int i = 0; i < choices.Length; i++)
         {
             int column = i % columns;
             int choiceWidth = (inner - 8 * (columns - 1)) / columns;
-            choices[i].SetBounds(inset + (choiceWidth + 8) * column, choicesTop + (rowHeight + 8) * (i / columns),
+            choices[i].SetBounds(formLeft + inset + (choiceWidth + 8) * column, choicesTop + (rowHeight + 8) * (i / columns),
                 column == columns - 1 ? inner - column * (choiceWidth + 8) : choiceWidth, rowHeight);
             choices[i].Compact = compact;
         }
-        distributionLabel.SetBounds(inset, choiceBottom + 16, inner, 22);
-        distributions.SetBounds(inset, choiceBottom + 42, inner, distributions.PreferredHeight);
-        fieldLabel.SetBounds(inset, fieldTop + 22, inner, 22); input.SetBounds(inset, fieldTop + 49, inner, 44);
-        privacy.SetBounds(inset, choiceBottom + 107, inner, 28); modeHint.SetBounds(inset, wsl ? fieldTop + 103 : choiceBottom + 140, inner, 24);
-        open.SetBounds(inset, choiceBottom + 180, inner, 40); status.SetBounds(inset, choiceBottom + 226, inner, status.Text.Length > 0 ? 44 : 0);
+        distributionLabel.SetBounds(formLeft + inset, choiceBottom + 16, inner, 22);
+        distributions.SetBounds(formLeft + inset, choiceBottom + 42, inner, distributions.PreferredHeight);
+        fieldLabel.SetBounds(formLeft + inset, fieldTop + 22, inner, 22); input.SetBounds(formLeft + inset, fieldTop + 49, inner, 44);
+        privacy.SetBounds(formLeft + inset, choiceBottom + 107, inner, 28); modeHint.SetBounds(formLeft + inset, wsl ? fieldTop + 103 : choiceBottom + 140, inner, 24);
+        open.SetBounds(formLeft + inset, choiceBottom + 180, inner, 40); status.SetBounds(formLeft + inset, choiceBottom + 226, inner, status.Text.Length > 0 ? 44 : 0);
         if (wsl) { open.Top += 22; status.Top += 22; card.Height += 22; }
         if (status.Text.Length > 0) card.Height += 56;
+        bookmarkCard.Visible = withBookmarks;
+        if (withBookmarks)
+        {
+            bookmarkCard.SetBounds(inset, 24, bookmarkWidth, Math.Max(160, card.Height - 48));
+            bookmarkTitle.SetBounds(16, 12, bookmarkWidth - 32, 22);
+            bookmarkHint.SetBounds(16, 36, bookmarkWidth - 32, 20);
+            bookmarks.SetBounds(8, 62, bookmarkWidth - 16, Math.Max(40, bookmarkCard.Height - 74));
+        }
         bool overflow = card.Height + 32 > ClientSize.Height || card.Width + 32 > ClientSize.Width;
         AutoScroll = overflow;
         if (overflow) AutoScrollMinSize = new Size(card.Width + 32, card.Height + 32);
@@ -227,12 +259,58 @@ internal sealed class BrowserLauncherTile : Panel
         fieldLabel.Text = wsl ? "Linux 工作目录" : IsTerminal ? "工作目录" : "网页地址"; url.AccessibleName = fieldLabel.Text;
         open.Text = wsl ? "启动 WSL  →" : IsTerminal ? "启动 PowerShell  →" : "打开网页  →";
         for (int i = 0; i < choices.Length; i++) { choices[i].Selected = ToolKinds[i] == kind; choices[i].Invalidate(); }
-        status.Text = ""; UpdateLaunchAvailability(); UpdateModeHint(); LayoutCard();
+        status.Text = ""; UpdateLaunchAvailability(); UpdateModeHint(); ReloadBookmarks(); LayoutCard();
         if (wsl && IsHandleCreated) PopulateDistributions();
+    }
+    private void ReloadBookmarks()
+    {
+        var version = ++bookmarkLoadVersion;
+        bookmarkRoots.Clear();
+        bookmarkTask = null; bookmarkTaskKind = null;
+        bookmarkTitle.Text = kind == "chrome" ? "Chrome 收藏夹" : "Edge 收藏夹";
+        if (IsTerminal) { bookmarks.SetRoots(bookmarkRoots); bookmarkHint.Text = ""; return; }
+        var cached = BrowserBookmarks.TryGetCached(kind);
+        if (cached != null)
+        {
+            bookmarkRoots.AddRange(cached);
+            bookmarkAppliedVersion = version;
+            bookmarks.SetRoots(bookmarkRoots);
+            bookmarkHint.Text = bookmarkRoots.Count == 0 ? "未找到浏览器收藏夹" : CountBookmarks(bookmarkRoots) + " 个网址";
+            return;
+        }
+        bookmarks.SetRoots(bookmarkRoots);
+        bookmarkHint.Text = "正在读取收藏夹…";
+        var requestedKind = kind;
+        bookmarkTaskKind = requestedKind;
+        bookmarkTask = Task.Run(() => BrowserBookmarks.Load(requestedKind));
+        bookmarkTask.ContinueWith(task => ApplyBookmarkTask(task, version, requestedKind), TaskScheduler.Default);
+    }
+    private void ApplyBookmarkTask(Task<List<BrowserBookmarkNode>> task, int version, string requestedKind)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke((Action)delegate { ShowBookmarkTask(task, version, requestedKind); }); }
+        catch (InvalidOperationException) { }
+    }
+    private void ShowBookmarkTask(Task<List<BrowserBookmarkNode>> task, int version, string requestedKind)
+    {
+        if (IsDisposed || version != bookmarkLoadVersion || version == bookmarkAppliedVersion || IsTerminal || kind != requestedKind) return;
+        bookmarkAppliedVersion = version;
+        bookmarkRoots.Clear();
+        if (task.Status == TaskStatus.RanToCompletion) bookmarkRoots.AddRange(task.Result);
+        bookmarks.SetRoots(bookmarkRoots);
+        bookmarkHint.Text = bookmarkRoots.Count == 0 ? "未找到浏览器收藏夹" : CountBookmarks(bookmarkRoots) + " 个网址";
+        LayoutCard();
+    }
+    private static int CountBookmarks(IEnumerable<BrowserBookmarkNode> roots)
+    {
+        var count = 0;
+        foreach (var root in roots) count += root.IsFolder ? CountBookmarks(root.Children) : 1;
+        return count;
     }
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
+        if (bookmarkTask != null) ApplyBookmarkTask(bookmarkTask, bookmarkLoadVersion, bookmarkTaskKind);
         if (kind == WslShell.Kind) PopulateDistributions();
     }
     public void WhenWslDistributionsReady(Control owner, Action<Task<string[]>> completed)

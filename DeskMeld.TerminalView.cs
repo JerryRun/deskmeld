@@ -13,6 +13,7 @@ internal sealed class TerminalViewConnection : ITerminalConnection
     private readonly TerminalControl terminal;
     private readonly object gate = new object();
     private readonly StringBuilder pending = new StringBuilder();
+    private readonly TerminalNotificationParser notificationParser = new TerminalNotificationParser();
     private readonly Regex promptScrollUp = new Regex("\\x1b\\[(\\d*)S(?=\\x1b\\[(\\d+);1HPS [A-Za-z]:\\\\[^\\r\\n>]*>)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex pasteModeSequence = new Regex(
         @"\x1b(?:c|\[!p|\[\?(?:[0-9]+;)*2004(?:;[0-9]+)*(?<mode>[hl]))|(?<partial>\x1b(?:\[(?:!|\?[0-9;]{0,64})?)?)\z",
@@ -22,6 +23,7 @@ internal sealed class TerminalViewConnection : ITerminalConnection
     private bool scheduled;
     private volatile bool disconnected;
     public event EventHandler<TerminalOutputEventArgs> TerminalOutput;
+    public event Action<TerminalNotification> AttentionRequested;
     public TerminalViewConnection(TerminalSession source, Dispatcher ui, TerminalControl view)
     {
         session = source; dispatcher = ui; terminal = view; session.TerminalOutput += OnOutput;
@@ -50,6 +52,8 @@ internal sealed class TerminalViewConnection : ITerminalConnection
         var output = TerminalOutput;
         if (disconnected || output == null || text.Length == 0) return;
         UpdatePasteMode(text);
+        var attention = AttentionRequested;
+        if (attention != null) foreach (var notification in notificationParser.Feed(text)) attention(notification);
         output(this, new TerminalOutputEventArgs(RecordPromptScrollback(text)));
     }
     private void UpdatePasteMode(string text)
@@ -103,6 +107,7 @@ internal sealed class TerminalViewConnection : ITerminalConnection
         lock (gate) { disconnected = true; pending.Clear(); }
         session.TerminalOutput -= OnOutput;
         TerminalOutput = null;
+        AttentionRequested = null;
     }
     public void Start() { }
     public void WriteInput(string data) { if (!disconnected) ((ITerminalConnection)session).WriteInput(data); }

@@ -912,6 +912,7 @@ internal sealed class CommandPaletteDialog : Form
 internal sealed class WorkspaceTabButton : Button
 {
     private bool hovered, pressed;
+    public bool ShowAttention;
     public WorkspaceTabButton()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
@@ -924,9 +925,25 @@ internal sealed class WorkspaceTabButton : Button
     {
         e.Graphics.Clear(pressed ? FlatAppearance.MouseDownBackColor : hovered ? FlatAppearance.MouseOverBackColor : BackColor);
         var bounds = new Rectangle(Padding.Left, Padding.Top, Math.Max(0, Width - Padding.Horizontal), Math.Max(0, Height - Padding.Vertical));
+        var textBounds = bounds;
+        if (ShowAttention) textBounds.Width = Math.Max(0, textBounds.Width - 20);
         // Terminal clips a single title line as tabs shrink; neither wrap nor ellipsize.
-        TextRenderer.DrawText(e.Graphics, Text, Font, bounds, ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+        TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+        if (ShowAttention && bounds.Width >= 24) DrawAttentionBadge(e.Graphics, bounds);
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, ClientRectangle);
+    }
+    private static void DrawAttentionBadge(Graphics graphics, Rectangle bounds)
+    {
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var x = bounds.Right - 15; var y = bounds.Top + (bounds.Height - 10) / 2;
+        using (var path = ToolChoiceButton.Rounded(x, y, 13, 10, 2))
+        using (var fill = new SolidBrush(Color.FromArgb(101, 177, 232)))
+        using (var pen = new Pen(Color.FromArgb(14, 23, 30), 1.1f))
+        {
+            graphics.FillPath(fill, path);
+            graphics.DrawLine(pen, x + 2, y + 2, x + 6.5f, y + 5);
+            graphics.DrawLine(pen, x + 11, y + 2, x + 6.5f, y + 5);
+        }
     }
 }
 
@@ -978,6 +995,8 @@ internal sealed class MainForm : Form
     private readonly WorkspaceCommand broadcastCommand, splitRightCommand, splitDownCommand, powerShellCommand;
     private readonly WorkspaceCommand[] workspaceCommands;
     private bool autoOpenWorkspaceFavorites = true;
+    private int lastTerminalAttentionTick;
+    private Workspace lastTerminalAttentionWorkspace;
 
     internal static Bitmap CreateIconBitmap(string glyph, int size)
     {
@@ -1179,7 +1198,7 @@ internal sealed class MainForm : Form
     private void SelectWorkspace(Workspace workspace)
     {
         if (closing || workspace == null || workspace.IsDisposed || workspace.Disposing || !workspaces.Contains(workspace)) return;
-        ReleaseBrowserInputQueues(); selectedWorkspace = workspace;
+        ReleaseBrowserInputQueues(); selectedWorkspace = workspace; ClearWorkspaceAttention(workspace);
         foreach (var item in workspaces.ToArray())
         {
             item.Visible = item == workspace;
@@ -1260,9 +1279,9 @@ internal sealed class MainForm : Form
         {
             var item = workspace; var holder = new Panel { Width = 180, Height = 32, Margin = new Padding(0, 0, 2, 0) };
             holder.Tag = item;
-            var button = new WorkspaceTabButton { Text = item.Text, AccessibleName = item.Text, AutoEllipsis = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat, BackColor = item == selectedWorkspace ? Color.FromArgb(12, 12, 12) : Color.FromArgb(32, 32, 32), ForeColor = Color.Gainsboro, Padding = new Padding(8, 0, 4, 0), Margin = Padding.Empty, TabStop = false };
+            var button = new WorkspaceTabButton { Text = item.Text, AccessibleName = item.Text, AutoEllipsis = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat, BackColor = item == selectedWorkspace ? Color.FromArgb(12, 12, 12) : Color.FromArgb(32, 32, 32), ForeColor = Color.Gainsboro, Padding = new Padding(8, 0, 4, 0), Margin = Padding.Empty, TabStop = false, ShowAttention = item.NeedsAttention };
             button.FlatAppearance.BorderSize = 0; button.FlatAppearance.MouseOverBackColor = Color.FromArgb(52, 52, 52); button.FlatAppearance.MouseDownBackColor = Color.FromArgb(64, 64, 64);
-            button.Click += delegate { SelectWorkspace(item); }; tooltips.SetToolTip(button, item.Text + "\n" + String.Join("\n", item.Panes.Select(pane => pane is BrowserTile ? (((BrowserTile)pane).PrivateMode ? "隐私网页：" : "网页：") + ((BrowserTile)pane).Url : pane is TerminalTile ? ((TerminalTile)pane).DisplayName + "：" + ((TerminalTile)pane).WorkingDirectory : "待创建窗格")));
+            button.Click += delegate { SelectWorkspace(item); }; tooltips.SetToolTip(button, WorkspaceTabTooltip(item));
             var close = MakeTabButton("\uE8BB", item == selectedWorkspace); SetIcon(close, 10); close.Dock = DockStyle.Right; close.Width = 24; close.Click += delegate { CloseWorkspace(item); }; tooltips.SetToolTip(close, "关闭标签页"); close.AccessibleName = "关闭标签页";
             var menu = new ContextMenuStrip { Renderer = new TabMenuRenderer(), Font = Font, Padding = new Padding(0, 4, 0, 4), ImageScalingSize = new Size(16, 16) };
             var paneInfo = new ToolStripMenuItem("当前窗格") { Enabled = false }; menu.Items.Add(paneInfo);
@@ -1327,6 +1346,42 @@ internal sealed class MainForm : Form
             entry.Image = icon;
         }
         return entry;
+    }
+
+    private static string WorkspaceTabTooltip(Workspace workspace)
+    {
+        var text = workspace.Text + "\n" + String.Join("\n", workspace.Panes.Select(pane => pane is BrowserTile
+            ? (((BrowserTile)pane).PrivateMode ? "隐私网页：" : "网页：") + ((BrowserTile)pane).Url
+            : pane is TerminalTile ? ((TerminalTile)pane).DisplayName + "：" + ((TerminalTile)pane).WorkingDirectory
+            : "待创建窗格"));
+        if (workspace.NeedsAttention && !String.IsNullOrWhiteSpace(workspace.AttentionMessage)) text += "\n终端消息：" + workspace.AttentionMessage;
+        return text;
+    }
+
+    private WorkspaceTabButton FindWorkspaceTabButton(Workspace workspace)
+    {
+        foreach (Control holder in tabButtons.Controls)
+        {
+            if (holder.Tag != workspace) continue;
+            return holder.Controls.OfType<WorkspaceTabButton>().FirstOrDefault();
+        }
+        return null;
+    }
+
+    private void UpdateWorkspaceAttention(Workspace workspace)
+    {
+        var button = FindWorkspaceTabButton(workspace);
+        if (button == null) return;
+        button.ShowAttention = workspace.NeedsAttention;
+        button.Invalidate();
+        tooltips.SetToolTip(button, WorkspaceTabTooltip(workspace));
+    }
+
+    private void ClearWorkspaceAttention(Workspace workspace)
+    {
+        if (!workspace.NeedsAttention) return;
+        workspace.NeedsAttention = false; workspace.AttentionMessage = null;
+        UpdateWorkspaceAttention(workspace);
     }
     private void CloseWorkspace(Workspace workspace)
     {
@@ -1407,7 +1462,7 @@ internal sealed class MainForm : Form
             var directory = String.IsNullOrWhiteSpace(url) ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : Environment.ExpandEnvironmentVariables(url);
             if (!Directory.Exists(directory)) { launcher.SetError("工作目录不存在。"); return; }
             launcher.SetBusy("正在启动 PowerShell…");
-            try { ReplaceWithTerminal(workspace, launcher, new TerminalTile(directory)); }
+            try { ReplaceWithTerminal(workspace, launcher, CreateTerminalTile(directory)); }
             catch (Exception error) { if (!launcher.IsDisposed) launcher.SetError("终端启动失败：" + error.Message); }
             return;
         }
@@ -1444,7 +1499,7 @@ internal sealed class MainForm : Form
                 var installed = task.GetAwaiter().GetResult();
                 if (!String.IsNullOrEmpty(distribution) && !installed.Contains(distribution, StringComparer.OrdinalIgnoreCase))
                     throw new InvalidOperationException("未找到发行版 " + distribution + "。请选择已安装的发行版。");
-                ReplaceWithTerminal(workspace, launcher, new TerminalTile(directory, command, WslShell.Kind, distribution));
+                ReplaceWithTerminal(workspace, launcher, CreateTerminalTile(directory, command, WslShell.Kind, distribution));
             }
             catch (Exception error) { if (!launcher.IsDisposed) launcher.SetError("终端启动失败：" + error.Message); }
         });
@@ -1457,6 +1512,30 @@ internal sealed class MainForm : Form
         launcher.Dispose();
         if (workspace == selectedWorkspace) terminal.FocusTerminal();
         RefreshTabButtons();
+    }
+
+    private TerminalTile CreateTerminalTile(string workingDirectory, string command = null, string kind = "powershell", string wslDistribution = null)
+    {
+        var terminal = new TerminalTile(workingDirectory, command, kind, wslDistribution);
+        terminal.Attention += delegate(TerminalNotification notification) { TerminalAttention(terminal, notification); };
+        return terminal;
+    }
+
+    private void TerminalAttention(TerminalTile terminal, TerminalNotification notification)
+    {
+        if (closing || IsDisposed || terminal.IsDisposed) return;
+        var workspace = workspaces.FirstOrDefault(item => item.Panes.Contains(terminal));
+        if (workspace == null) return;
+        workspace.NeedsAttention = true;
+        workspace.AttentionMessage = String.IsNullOrWhiteSpace(notification.Message) ? "终端收到新消息" : notification.Message;
+        UpdateWorkspaceAttention(workspace);
+        var now = Environment.TickCount;
+        if (lastTerminalAttentionWorkspace != workspace || unchecked(now - lastTerminalAttentionTick) > 350)
+        {
+            lastTerminalAttentionWorkspace = workspace;
+            lastTerminalAttentionTick = now;
+            try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
+        }
     }
 
     private async Task MountBrowserInPane(Workspace workspace, BrowserLauncherTile launcher, string processName, Uri url, Func<bool> canceled)
@@ -2017,7 +2096,8 @@ internal sealed class MainForm : Form
     }
     private void OpenTerminalLaunch(TerminalLaunch request)
     {
-        var terminal = new TerminalTile(request.WorkingDirectory, request.Command) { AccessibleName = request.Title };
+        var terminal = CreateTerminalTile(request.WorkingDirectory, request.Command);
+        terminal.AccessibleName = request.Title;
         var workspace = selectedWorkspace;
         var initialLauncher = workspace != null && workspace == initialTerminalWorkspace && workspace.Panes.Count == 1
             ? workspace.Panes[0] as BrowserLauncherTile : null;

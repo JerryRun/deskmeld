@@ -30,6 +30,7 @@ internal sealed class TerminalTile : Panel, IMessageFilter
     internal int TerminalFontSize { get; private set; }
     public Task SessionTask { get; private set; }
     public TerminalSession Session { get { return session; } }
+    public event Action<TerminalNotification> Attention;
     internal bool HasTerminalKeyboardFocus { get { return !closing && keyboardTarget.Handle != IntPtr.Zero && NativeMethods.GetFocus() == keyboardTarget.Handle; } }
     internal bool ScrollbarVisible { get { return scrollStyle.IsVisible; } }
     internal double ScrollbarMaximum { get { return scrollStyle.Maximum; } }
@@ -51,6 +52,11 @@ internal sealed class TerminalTile : Panel, IMessageFilter
         status = new Label { Dock = DockStyle.Bottom, Height = 26, ForeColor = Color.Silver, BackColor = BackColor, Visible = false, AutoEllipsis = true };
         Controls.Add(host); Controls.Add(status);
         session.TermReady += SessionReady;
+        connection.AttentionRequested += delegate(TerminalNotification notification)
+        {
+            var handler = Attention;
+            if (handler != null && !closing) handler(notification);
+        };
         terminal.Loaded += delegate
         {
             if (started || closing) return;

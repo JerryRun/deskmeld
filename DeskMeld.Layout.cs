@@ -43,6 +43,9 @@ public sealed class WorkspaceBookmark
 
 internal sealed class Workspace : Panel
 {
+    public bool NeedsAttention { get; set; }
+    public string AttentionMessage { get; set; }
+
     private sealed class Node
     {
         public Control Pane;

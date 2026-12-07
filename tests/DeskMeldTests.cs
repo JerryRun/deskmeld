@@ -46,6 +46,15 @@ internal static class DeskMeldTests
                 Console.WriteLine("PASS: " + assertions + " assertions");
                 return 0;
             }
+        if (args.Contains("--notifications"))
+        {
+            Run("Terminal notifications and browser bookmarks", NotificationsAndBookmarks);
+            Run("Browser bookmark cache", BookmarkCache);
+            Run("Cached bookmarks show immediately", CachedBookmarksShowImmediately);
+            Run("Terminal attention event", TerminalAttention);
+            Console.WriteLine("PASS: " + assertions + " assertions");
+            return 0;
+        }
             if (args.Contains("--terminal-keys"))
             {
                 Run("Native terminal keyboard input", TerminalKeyboard);
@@ -112,6 +121,90 @@ internal static class DeskMeldTests
         Check(font.Item1 == "Consolas" && font.Item2 == 14, "Inherit defaults then Windows PowerShell overrides, without using WSL settings");
         font = TerminalPreferences.ReadFontSettings(@"{""profiles"":{""list"":[{""guid"":""{61c54bbd-c2c6-5271-96e7-009a87ff44bf}"",""fontFace"":""Cascadia Code"",""fontSize"":16}]}}");
         Check(font.Item1 == "Cascadia Code" && font.Item2 == 16, "Recognize built-in PowerShell profile and legacy font settings");
+    }
+    private static void NotificationsAndBookmarks()
+    {
+        var parser = new TerminalNotificationParser();
+        var first = parser.Feed("\x1b]777;noti");
+        var second = parser.Feed("fy;Codex;Task complete\x07");
+        Check(first.Count == 0, "Split OSC notification waits for the terminator");
+        Check(second.Count == 1 && second[0].Title == "Codex" && second[0].Message == "Task complete" && !second[0].IsBell, "Codex OSC notification is detected");
+        var bell = parser.Feed("done\a");
+        Check(bell.Count == 1 && bell[0].IsBell, "A bare terminal bell is detected");
+        Check(parser.Feed("\x1b]0;window title\x07").Count == 0, "Window title OSC is not a notification");
+        Check(parser.Feed("\x1b]9;4;1;50\x07").Count == 0, "Taskbar progress OSC is not a notification");
+        Check(parser.Feed("\x1b]9;ready\x07").Count == 1, "OSC 9 notification is detected");
+
+        var roots = BrowserBookmarks.ParseProfile(@"{
+          ""roots"": {
+            ""bookmark_bar"": { ""type"": ""folder"", ""name"": ""收藏夹栏"", ""children"": [
+              { ""type"": ""url"", ""name"": ""GitHub"", ""url"": ""https://github.com/"" },
+              { ""type"": ""folder"", ""name"": ""工具"", ""children"": [
+                { ""type"": ""url"", ""name"": ""Codex"", ""url"": ""https://chatgpt.com/codex"" } ] } ] },
+            ""other"": { ""type"": ""folder"", ""name"": ""其他收藏夹"", ""children"": [] }
+          } }");
+        Check(roots.Count == 2 && roots[0].Name == "收藏夹栏" && roots[0].Children.Count == 2, "Browser bookmark roots are parsed");
+        Check(roots[0].Children[1].Children[0].Url == "https://chatgpt.com/codex", "Nested browser bookmarks are parsed");
+
+        using (var form = new Form { Width = 900, Height = 640, ShowInTaskbar = false })
+        using (var launcher = new BrowserLauncherTile(Task.FromResult(new string[0])) { Dock = DockStyle.Fill })
+        {
+            form.Controls.Add(launcher); form.Show();
+            var hint = (Label)typeof(BrowserLauncherTile).GetField("bookmarkHint", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 15000 && hint.Text == "正在读取收藏夹…") { Application.DoEvents(); Thread.Sleep(20); }
+            Check(hint.Text != "正在读取收藏夹…", "Browser bookmark loading finishes asynchronously");
+            launcher.Dock = DockStyle.None; launcher.Size = new Size(300, 620); launcher.PerformLayout();
+            Check(launcher.Controls[0].Width <= launcher.ClientSize.Width, "Bookmark panel keeps the creation card inside a narrow pane");
+            form.Close();
+        }
+    }
+    private static void TerminalAttention()
+    {
+        var shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var command = "\"" + shell + "\" -NoLogo -NoProfile -Command \"[Console]::Out.Write([char]27 + ']777;notify;Codex;Task complete' + [char]7); Start-Sleep -Milliseconds 500\"";
+        using (var form = new Form { Width = 760, Height = 420, ShowInTaskbar = false })
+        using (var tile = new TerminalTile(root, command) { Dock = DockStyle.Fill })
+        {
+            var notifications = new List<TerminalNotification>();
+            tile.Attention += delegate(TerminalNotification notification) { lock (notifications) notifications.Add(notification); };
+            form.Controls.Add(tile); form.Show();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 15000) { lock (notifications) if (notifications.Count > 0) break; Application.DoEvents(); Thread.Sleep(20); }
+            TerminalNotification received;
+            lock (notifications) received = notifications.Count > 0 ? notifications[0] : null;
+            Check(received != null && received.Title == "Codex" && received.Message == "Task complete", "Codex notification reaches the terminal pane event");
+            form.Close();
+        }
+    }
+    private static void BookmarkCache()
+    {
+        var directory = NewRoot("bookmark-cache"); var profile = Path.Combine(directory, "Default"); Directory.CreateDirectory(profile);
+        var bookmarks = Path.Combine(profile, "Bookmarks");
+        File.WriteAllText(bookmarks, @"{
+          ""roots"": { ""bookmark_bar"": { ""type"": ""folder"", ""name"": ""收藏夹栏"", ""children"": [
+            { ""type"": ""url"", ""name"": ""One"", ""url"": ""https://example.org/one"" } ] } } }");
+        BrowserBookmarks.ClearCache();
+        var first = BrowserBookmarks.LoadFrom(directory, "bookmark-cache-test");
+        var second = BrowserBookmarks.LoadFrom(directory, "bookmark-cache-test");
+        Check(ReferenceEquals(first, second) && first.Count == 1, "Repeated bookmark loads reuse the cached model");
+        File.WriteAllText(bookmarks, @"{
+          ""roots"": { ""bookmark_bar"": { ""type"": ""folder"", ""name"": ""收藏夹栏"", ""children"": [
+            { ""type"": ""url"", ""name"": ""One"", ""url"": ""https://example.org/one"" },
+            { ""type"": ""url"", ""name"": ""Two"", ""url"": ""https://example.org/two"" } ] } } }");
+        File.SetLastWriteTimeUtc(bookmarks, DateTime.UtcNow.AddMinutes(1));
+        var third = BrowserBookmarks.LoadFrom(directory, "bookmark-cache-test");
+        Check(!ReferenceEquals(first, third) && third[0].Children.Count == 2, "Changed bookmark files invalidate the cache");
+    }
+    private static void CachedBookmarksShowImmediately()
+    {
+        var cached = BrowserBookmarks.Load("msedge");
+        if (cached.Count == 0) return;
+        using (var launcher = new BrowserLauncherTile(Task.FromResult(new string[0])))
+        {
+            var hint = (Label)typeof(BrowserLauncherTile).GetField("bookmarkHint", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            Check(hint.Text.Contains("个网址") && hint.Text != "正在读取收藏夹…", "Cached bookmarks are displayed without another read");
+        }
     }
     private static void TerminalLaunchArguments()
     {
