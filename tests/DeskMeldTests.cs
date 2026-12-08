@@ -108,6 +108,8 @@ internal static class DeskMeldTests
                 Run("Floe SSH launcher list", FloeSshLauncherList);
                 Run("Live Floe SSH configuration", FloeSshLiveConfiguration);
                 Run("Floe SSH end-to-end launch", FloeSshEndToEndLaunch);
+                Run("Live Floe SSH session launch", FloeSshLiveSessionLaunch);
+                Run("Terminal host startup", TerminalHostStartup);
                 Console.WriteLine("PASS: " + assertions + " assertions");
                 return 0;
             }
@@ -192,7 +194,8 @@ internal static class DeskMeldTests
     }
     private static void TerminalAttention()
     {
-        var shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var shell = Path.Combine(Environment.GetEnvironmentVariable("ProgramFiles") ?? "", "PowerShell", "7", "pwsh.exe");
+        if (!File.Exists(shell)) shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
         var command = "\"" + shell + "\" -NoLogo -NoProfile -Command \"[Console]::Out.Write([char]27 + ']777;notify;Codex;Task complete' + [char]7); Start-Sleep -Milliseconds 500\"";
         using (var form = new Form { Width = 760, Height = 420, ShowInTaskbar = false })
         using (var tile = new TerminalTile(root, command) { Dock = DockStyle.Fill })
@@ -539,6 +542,20 @@ internal static class DeskMeldTests
         if (!File.Exists(Path.Combine(directory, "sessions.json"))) return;
         var result = FloeSshSessions.LoadFrom(directory);
         Check(result.ConfigFound && String.IsNullOrEmpty(result.Error), "Read the live Floe SSH configuration");
+        var failures = new List<string>();
+        var decrypted = 0;
+        foreach (var item in result.Sessions)
+        {
+            if (!item.HasPassword || !item.TerminalAutoPassword) continue;
+            try
+            {
+                var value = FloeSshSessions.DecryptPassword(directory, item);
+                if (value == null) failures.Add(item.ID + ": null"); else decrypted++;
+            }
+            catch (Exception error) { failures.Add(item.ID + " (" + item.Name + "): " + error.Message); }
+        }
+        Check(failures.Count == 0, "Decrypt every live Floe password session: " + String.Join(" | ", failures.ToArray()));
+        Console.WriteLine("Live Floe passwords decrypted: " + decrypted);
         var session = result.Sessions.Find(item => item.HasPassword && item.TerminalAutoPassword && item.Secret.Length % 4 != 0) ??
             result.Sessions.Find(item => item.HasPassword && item.TerminalAutoPassword);
         if (session == null) return;
@@ -598,7 +615,51 @@ internal static class DeskMeldTests
         WriteFloeFixture(directory, false);
         FloeSshSessions.ClearCache();
         var session = FloeSshSessions.LoadFrom(directory).Sessions.Find(item => item.ID == "session-password");
-        Check(FloeSshSessions.DecryptPassword(directory, session) == FloeTestPassword, "End-to-end fixture password decrypts before launch");
+        RunFloeSshLaunch(directory, session, FloeTestPassword, "fixture");
+    }
+
+    private static void FloeSshLiveSessionLaunch()
+    {
+        var directory = FloeSshSessions.DefaultDirectory;
+        if (!File.Exists(Path.Combine(directory, "sessions.json"))) return;
+        FloeSshSessions.ClearCache();
+        var session = FloeSshSessions.LoadFrom(directory).Sessions.Find(item => item.HasPassword && item.TerminalAutoPassword);
+        if (session == null) return;
+        RunFloeSshLaunch(directory, session, FloeSshSessions.DecryptPassword(directory, session), "live");
+    }
+
+    private static void TerminalHostStartup()
+    {
+        var directory = NewRoot("terminal-host-startup");
+        var previous = AppConfiguration.DirectoryPath;
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+        try
+        {
+            File.WriteAllLines(Path.Combine(directory, "settings.txt"), new[] { "196795", "196621", "True", "True", "240" });
+            var bookmarks = new[]
+            {
+                new WorkspaceBookmark { Id = "startup-a", Name = "Startup A", OpenOnStartup = true, Panes = new List<PaneBookmark> { new PaneBookmark { Browser = "msedge", Launcher = true } } },
+                new WorkspaceBookmark { Id = "startup-b", Name = "Startup B", OpenOnStartup = true, Panes = new List<PaneBookmark> { new PaneBookmark { Browser = "chrome", Launcher = true } } },
+            };
+            var serializer = new XmlSerializer(typeof(WorkspaceBookmark[]));
+            using (var writer = new StreamWriter(Path.Combine(directory, "workspaces.xml"))) serializer.Serialize(writer, bookmarks);
+            using (var normal = new MainForm())
+            {
+                var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(normal);
+                Check(workspaces.Count == 2, "Normal startup restores startup workspaces");
+            }
+            using (var terminalHost = new MainForm(true))
+            {
+                var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(terminalHost);
+                Check(workspaces.Count == 1, "Terminal host skips startup workspace restore");
+            }
+        }
+        finally { typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, previous); }
+    }
+
+    private static void RunFloeSshLaunch(string directory, FloeSshSession session, string expectedPassword, string label)
+    {
+        Check(FloeSshSessions.DecryptPassword(directory, session) == expectedPassword, label + " password decrypts before launch");
         var fakeDirectory = NewRoot("fake-ssh");
         var fakeSsh = Path.Combine(fakeDirectory, "ssh.exe");
         File.Copy(Application.ExecutablePath, fakeSsh, true);
@@ -649,8 +710,8 @@ internal static class DeskMeldTests
                 var terminalStatus = terminal == null ? "" : Convert.ToString(typeof(TerminalTile).GetField("status", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(terminal) is Label
                     ? ((Label)typeof(TerminalTile).GetField("status", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(terminal)).Text : "");
                 var processState = terminal == null || terminal.Session.Process == null ? "<no-process>" : (terminal.Session.Process.HasExited ? "<exited>" : "<running>");
-                Check(File.Exists(resultPath) && File.ReadAllText(resultPath) == FloeTestPassword,
-                    "Generated SSH launch supplies the decrypted password through askpass: " + resultText + " | " + terminalOutput +
+                Check(File.Exists(resultPath) && File.ReadAllText(resultPath) == expectedPassword,
+                    label + " SSH launch supplies the decrypted password through askpass: " + resultText + " | " + terminalOutput +
                     " | log=" + logText + " | status=" + terminalStatus + " | process=" + processState);
                 form.Close();
             }

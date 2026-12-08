@@ -1088,7 +1088,7 @@ internal sealed class MainForm : Form
         appIcon = LoadAppIcon(); if (appIcon != null) Icon = appIcon;
         LoadSettings(); LoadFavorites(); LoadWorkspaceFavorites(); favorites.Renderer = new TabMenuRenderer(); favorites.Font = Font; favorites.Padding = new Padding(0, 4, 0, 4); TrackMenu(favorites); BuildUi();
         var startupWorkspaces = workspaceFavorites.Where(item => item.OpenOnStartup).ToArray();
-        if (autoOpenWorkspaceFavorites && startupWorkspaces.Length > 0)
+        if (!startingForTerminal && autoOpenWorkspaceFavorites && startupWorkspaces.Length > 0)
         {
             var pending = new List<BrowserLauncherTile>();
             foreach (var bookmark in startupWorkspaces) RestoreWorkspaceFavorite(bookmark, pending);
