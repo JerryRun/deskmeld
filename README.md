@@ -12,7 +12,7 @@ DeskMeld 是一个 Windows 工作台。它把常用网页、PowerShell 和 WSL �
 
 ## 使用工作区
 
-1. 点击顶部标签栏的 **＋** 新建工作区，选择 Edge、Chrome、PowerShell 或 WSL，填入网页地址或工作目录。选择 Edge 或 Chrome 时，左侧会读取该浏览器当前用户资料的收藏夹；点击收藏项会把网址填入网页地址。
+1. 点击顶部标签栏的 **＋** 新建工作区，选择 Edge、Chrome、PowerShell 或 WSL，填入网页地址或工作目录。选择 Edge 或 Chrome 时，左侧会读取该浏览器当前用户资料的收藏夹；点击收藏项会把网址填入网页地址。选择 PowerShell 时，左侧显示 Floe 中保存的 SSH 会话，点击会话即可在 DeskMeld 中打开终端并自动登录。
 2. 点击要拆分的窗格，从顶部下拉菜单或标签页右键菜单选择**左右拆分当前窗格**或**上下拆分当前窗格**。可以继续拆分任一窗格，拖动分隔线调整大小，双击分隔线恢复均分。
 3. 右击标签页，选择**收藏标签页**来保存网页地址、浏览模式、终端工作目录和分屏比例。已收藏的标签可以单独勾选**启动时打开**。取消收藏也会取消该标签的启动恢复。
 
@@ -38,6 +38,8 @@ DeskMeld 是一个 Windows 工作台。它把常用网页、PowerShell 和 WSL �
 ## 从 Floe 打开终端
 
 在 [Floe](https://github.com/JerryRun/floe) 的托盘菜单中打开 **DeskMeld 设置**，选择 `DeskMeld.exe`，再将 SSH 默认终端设为 DeskMeld。Floe 可以在 DeskMeld 的新标签页、当前窗格右侧或下方打开 PowerShell 和 SSH 会话。SSH 认证沿用 Floe 会话中的配置。
+
+DeskMeld 的新建窗格也会直接读取 `%LOCALAPPDATA%\Floe\sessions.json` 和 `session.key`，因此 Floe 不需要保持运行。列表只包含非敏感连接信息；密码仅在点击会话时解密，并通过当前用户专属的本地命名管道交给 OpenSSH，不会出现在 DeskMeld 配置、启动脚本或命令行中。
 
 ## 升级与本地数据
 

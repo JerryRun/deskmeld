@@ -1440,7 +1440,7 @@ internal sealed class MainForm : Form
     }
     private BrowserLauncherTile AddWorkspaceLauncher(Workspace workspace, string browserKind, string presetUrl, PaneSplitDirection direction = PaneSplitDirection.LeftRight, bool privateMode = false, bool startupLoading = false, string savedWslDistribution = null)
     {
-        var launcher = new BrowserLauncherTile(wslDistributions) { SavedWslDistribution = savedWslDistribution }; launcher.Submit += LauncherSubmitted; launcher.Cancel += CancelLauncher;
+        var launcher = new BrowserLauncherTile(wslDistributions) { SavedWslDistribution = savedWslDistribution }; launcher.Submit += LauncherSubmitted; launcher.Cancel += CancelLauncher; launcher.SshSelected += SshSessionSelected;
         launcher.SetBrowser(browserKind); launcher.SetPrivateMode(privateMode);
         if (!String.IsNullOrWhiteSpace(presetUrl)) launcher.SetUrl(presetUrl);
         // Establish the loading-only state before attaching the control to a visible pane.
@@ -1482,6 +1482,35 @@ internal sealed class MainForm : Form
         finally { launchLock.Release(); }
     }
 
+    private async void SshSessionSelected(BrowserLauncherTile launcher, FloeSshSession session)
+    {
+        var workspace = workspaces.FirstOrDefault(item => item.Launchers.Contains(launcher));
+        if (workspace == null || session == null || (launcher.Busy && !launcher.IsStartupLoading)) return;
+        launcher.SetBusy("正在准备 SSH 会话…");
+        FloeSshLaunch launch = null;
+        TerminalTile terminal = null;
+        try
+        {
+            var directory = launcher.FloeDataDirectory;
+            launch = await Task.Run(() => FloeSshLauncher.Prepare(directory, session));
+            if (closing || workspace.IsDisposed || launcher.IsDisposed || !workspace.Launchers.Contains(launcher))
+            {
+                launch.Dispose();
+                return;
+            }
+            terminal = CreateTerminalTile(launch.WorkingDirectory, launch.Command, "powershell", null, launch);
+            terminal.AccessibleName = String.IsNullOrWhiteSpace(session.Name) ? session.Endpoint : session.Name;
+            if (workspace.Panes.Count == 1) workspace.Text = terminal.AccessibleName;
+            ReplaceWithTerminal(workspace, launcher, terminal);
+        }
+        catch (Exception error)
+        {
+            if (terminal != null) terminal.Dispose();
+            else if (launch != null) launch.Dispose();
+            if (!launcher.IsDisposed) launcher.SetError("SSH 启动失败：" + error.Message);
+        }
+    }
+
     private void OpenWslPane(Workspace workspace, BrowserLauncherTile launcher, string path)
     {
         var directory = String.IsNullOrWhiteSpace(path) ? WslShell.Home : path;
@@ -1514,9 +1543,9 @@ internal sealed class MainForm : Form
         RefreshTabButtons();
     }
 
-    private TerminalTile CreateTerminalTile(string workingDirectory, string command = null, string kind = "powershell", string wslDistribution = null)
+    private TerminalTile CreateTerminalTile(string workingDirectory, string command = null, string kind = "powershell", string wslDistribution = null, IDisposable lifetime = null)
     {
-        var terminal = new TerminalTile(workingDirectory, command, kind, wslDistribution);
+        var terminal = new TerminalTile(workingDirectory, command, kind, wslDistribution, lifetime);
         terminal.Attention += delegate(TerminalNotification notification) { TerminalAttention(terminal, notification); };
         return terminal;
     }
@@ -2338,6 +2367,7 @@ internal static class Program
 {
     [STAThread] private static int Main(string[] args)
     {
+        if (SshAskPassChannel.IsInvocation) return SshAskPassChannel.Run(args);
         if (args.Length != 0 && args[0] == TerminalLaunch.Option) return TerminalLaunchChannel.Forward(args);
         bool startingForTerminal = args.Length == 1 && args[0] == TerminalLaunch.HostOption;
         if (args.Length != 0 && !startingForTerminal) return TerminalLaunch.InvalidArguments;

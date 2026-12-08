@@ -9,6 +9,7 @@ internal sealed class BrowserBookmarkNode
 {
     public string Name { get; private set; }
     public string Url { get; private set; }
+    public string Payload { get; set; }
     public List<BrowserBookmarkNode> Children { get; private set; }
     public bool IsFolder { get { return Url == null; } }
 

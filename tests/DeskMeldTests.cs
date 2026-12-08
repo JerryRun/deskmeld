@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -14,10 +15,35 @@ using EasyWindowsTerminalControl;
 
 internal static class DeskMeldTests
 {
+    private sealed class PumpSynchronizationContext : SynchronizationContext
+    {
+        private readonly Queue<Action> pending = new Queue<Action>();
+        public override void Post(SendOrPostCallback callback, object state)
+        {
+            lock (pending) pending.Enqueue(delegate { callback(state); });
+        }
+        public override void Send(SendOrPostCallback callback, object state) { callback(state); }
+        public void Pump()
+        {
+            while (true)
+            {
+                Action action;
+                lock (pending)
+                {
+                    if (pending.Count == 0) break;
+                    action = pending.Dequeue();
+                }
+                action();
+            }
+        }
+    }
+
     private static string root;
     private static int assertions;
     [STAThread] private static int Main(string[] args)
     {
+        if (args.Contains("--askpass-probe")) return SshAskPassChannel.Run(args);
+        if (IsFakeSshInvocation()) return RunFakeSsh();
         if (args.Contains("--keyboard-probe")) return ReadTerminalKeys();
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         NativeMethods.SetDllDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime"));
@@ -77,6 +103,11 @@ internal static class DeskMeldTests
             if (args.Contains("--floe"))
             {
                 Run("Floe terminal launch", FloeTerminalLaunch);
+                Run("Floe SSH configuration and password", FloeSshConfiguration);
+                Run("Floe SSH askpass pipe", FloeSshAskPass);
+                Run("Floe SSH launcher list", FloeSshLauncherList);
+                Run("Live Floe SSH configuration", FloeSshLiveConfiguration);
+                Run("Floe SSH end-to-end launch", FloeSshEndToEndLaunch);
                 Console.WriteLine("PASS: " + assertions + " assertions");
                 return 0;
             }
@@ -365,6 +396,277 @@ internal static class DeskMeldTests
             }
             form.Close();
         }
+    }
+
+    private const string FloeTestKey = "0123456789abcdef0123456789abcdef";
+    private const string FloeTestPassword = "P@ss word 中文";
+    private const string FloeTestSecret = "ZGVza21lbGR0ZXN00cEQjJOU84v9I/uQzPiIO1Ohe5t/WCoCbffWpG0CfE0=";
+
+    private static void FloeSshConfiguration()
+    {
+        var directory = NewRoot("floe-ssh-config");
+        WriteFloeFixture(directory, false);
+        FloeSshSessions.ClearCache();
+        var first = FloeSshSessions.LoadFrom(directory);
+        var second = FloeSshSessions.LoadFrom(directory);
+        Check(ReferenceEquals(first, second) && first.Sessions.Count == 2, "Repeated Floe SSH loads reuse the cached configuration");
+        Check(first.ConfigFound && String.IsNullOrEmpty(first.Error), "Read the Floe session configuration without starting Floe");
+        var password = first.Sessions.Find(item => item.ID == "session-password");
+        var key = first.Sessions.Find(item => item.ID == "session-key");
+        Check(password != null && password.Port == 2222 && password.HasPassword, "Parse password session metadata");
+        Check(key != null && key.AuthMethod == "key" && key.PrivateKey.EndsWith("id_ed25519"), "Parse SSH key session metadata");
+        Check(key.TerminalAutoPassword, "Missing terminal_auto_password defaults to enabled");
+        Check(FloeSshSessions.DecryptPassword(directory, password) == FloeTestPassword, "Decrypt Floe AES-256-GCM password");
+        var tree = FloeSshSessions.BuildTree(first.Sessions);
+        Check(tree.Count == 2 && tree[0].Children.Count > 0, "Group SSH sessions for the launcher");
+        Check(tree.SelectMany(node => node.Children).Any(node => node.Payload == "session-password"), "SSH tree rows carry the session ID");
+
+        var args = FloeSshLauncher.BuildArguments(password);
+        Check(String.Join("|", args.ToArray()) == "-o|StrictHostKeyChecking=accept-new|-o|ServerAliveInterval=30|-o|ServerAliveCountMax=4|-p|2222|root@host.example",
+            "Build the same SSH keepalive and port arguments as Floe");
+        var keyArgs = FloeSshLauncher.BuildArguments(key);
+        Check(keyArgs.Contains("-i") && keyArgs.Contains(key.PrivateKey), "Use the saved private key");
+
+        WriteFloeFixture(directory, true);
+        var third = FloeSshSessions.LoadFrom(directory);
+        Check(!ReferenceEquals(first, third) && third.Sessions.Count == 1, "Changed Floe configuration invalidates the cache");
+    }
+
+    private static void FloeSshAskPass()
+    {
+        using (var server = new SshAskPassServer("s3cret"))
+        {
+            using (var client = new NamedPipeClientStream(".", server.PipeName, PipeDirection.In))
+            using (var response = new MemoryStream())
+            {
+                client.Connect(5000);
+                client.CopyTo(response);
+                Check(Encoding.UTF8.GetString(response.ToArray()) == "s3cret", "Askpass pipe returns the decrypted password");
+            }
+
+            var start = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Application.ExecutablePath,
+                Arguments = "--askpass-probe",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            start.EnvironmentVariables[SshAskPassServer.PipeEnvironment] = server.PipeName;
+            using (var process = System.Diagnostics.Process.Start(start))
+            {
+                var output = process.StandardOutput.ReadToEnd();
+                var error = process.StandardError.ReadToEnd();
+                Check(process.WaitForExit(5000), "Askpass helper exits");
+                Check(process.ExitCode == 0 && output.Trim() == "s3cret", "Askpass helper returns the password on stdout: " + error);
+            }
+
+            var deskMeld = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "DeskMeld.exe");
+            if (File.Exists(deskMeld))
+            {
+                var releaseStart = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = deskMeld,
+                    Arguments = "Password:",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                releaseStart.EnvironmentVariables[SshAskPassServer.PipeEnvironment] = server.PipeName;
+                using (var process = System.Diagnostics.Process.Start(releaseStart))
+                {
+                    var output = process.StandardOutput.ReadToEnd();
+                    var error = process.StandardError.ReadToEnd();
+                    Check(process.WaitForExit(5000), "Release askpass helper exits");
+                    Check(process.ExitCode == 0 && output.Trim() == "s3cret", "Release askpass helper returns the password on stdout: " + error);
+                }
+            }
+
+            var directory = NewRoot("floe-ssh-script");
+            var previous = AppConfiguration.DirectoryPath;
+            typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+            try
+            {
+                var session = new FloeSshSession { ID = "session-script", Name = "Script", Host = "host.example", Port = 22, User = "root", AuthMethod = "password", TerminalAutoPassword = true };
+                using (var secondServer = new SshAskPassServer("s3cret"))
+                {
+                    var scriptPath = FloeSshLauncher.WriteScript(session, secondServer, FloeSshLauncher.BuildArguments(session));
+                    var script = File.ReadAllText(scriptPath);
+                    Check(script.Contains("SSH_ASKPASS_REQUIRE") && script.Contains(secondServer.PipeName), "Generated SSH script uses the askpass pipe");
+                    Check(!script.Contains("s3cret"), "Generated SSH script never contains the password");
+                    File.Delete(scriptPath);
+                }
+            }
+            finally
+            {
+                typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, previous);
+            }
+        }
+    }
+
+    private static void FloeSshLauncherList()
+    {
+        var directory = NewRoot("floe-ssh-ui");
+        WriteFloeFixture(directory, false);
+        FloeSshSessions.ClearCache();
+        using (var form = new Form { Width = 900, Height = 620, ShowInTaskbar = false })
+        using (var launcher = new BrowserLauncherTile(Task.FromResult(new string[0]), directory) { Dock = DockStyle.Fill })
+        {
+            launcher.SetBrowser("powershell");
+            form.Controls.Add(launcher); form.Show();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var hint = (Label)typeof(BrowserLauncherTile).GetField("bookmarkHint", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            var title = (Label)typeof(BrowserLauncherTile).GetField("bookmarkTitle", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            while (!hint.Text.Contains("个 SSH 会话") && watch.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(20); }
+            Check(title.Text == "SSH 会话", "PowerShell launcher shows the SSH session panel");
+            Check(hint.Text == "2 个 SSH 会话", "PowerShell launcher lists both saved SSH sessions");
+            var card = (Control)typeof(BrowserLauncherTile).GetField("bookmarkCard", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            Check(card.Visible, "SSH session panel is visible beside the PowerShell fields");
+            form.Close();
+        }
+    }
+
+    private static void FloeSshLiveConfiguration()
+    {
+        var directory = FloeSshSessions.DefaultDirectory;
+        if (!File.Exists(Path.Combine(directory, "sessions.json"))) return;
+        var result = FloeSshSessions.LoadFrom(directory);
+        Check(result.ConfigFound && String.IsNullOrEmpty(result.Error), "Read the live Floe SSH configuration");
+        var session = result.Sessions.Find(item => item.HasPassword && item.TerminalAutoPassword);
+        if (session == null) return;
+        var password = FloeSshSessions.DecryptPassword(directory, session);
+        Check(password != null && password.Length >= 0, "Decrypt a live Floe password");
+    }
+
+    private static bool IsFakeSshInvocation()
+    {
+        return !String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DESKMELD_FAKE_SSH_RESULT"));
+    }
+
+    private static int RunFakeSsh()
+    {
+        var result = Environment.GetEnvironmentVariable("DESKMELD_FAKE_SSH_RESULT");
+        var askPass = Environment.GetEnvironmentVariable("SSH_ASKPASS");
+        var log = result + ".log";
+        try { File.AppendAllText(log, "started askpass=" + askPass + " pipe=" + Environment.GetEnvironmentVariable(SshAskPassServer.PipeEnvironment) + "\r\n"); } catch { }
+        if (String.IsNullOrWhiteSpace(result) || String.IsNullOrWhiteSpace(askPass)) return 2;
+        try
+        {
+            var start = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = askPass,
+                Arguments = "--askpass-probe Password:",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            using (var process = System.Diagnostics.Process.Start(start))
+            {
+                try { File.AppendAllText(log, "askpass-started pid=" + process.Id + "\r\n"); } catch { }
+                var outputTask = process.StandardOutput.ReadToEndAsync();
+                var errorTask = process.StandardError.ReadToEndAsync();
+                var exited = process.WaitForExit(5000);
+                try { File.AppendAllText(log, "askpass-waited exited=" + exited + "\r\n"); } catch { }
+                var output = outputTask.Wait(1000) ? outputTask.Result : "";
+                var error = errorTask.Wait(1000) ? errorTask.Result : "";
+                if (!exited) { try { process.Kill(); } catch { } }
+                File.WriteAllText(result, output.Trim(), new UTF8Encoding(false));
+                try { File.AppendAllText(log, "askpass exit=" + (exited ? process.ExitCode.ToString() : "<timeout>") + " output=" + output.Trim() + " error=" + error.Trim() + "\r\n"); } catch { }
+                return exited ? process.ExitCode : 124;
+            }
+        }
+        catch (Exception error)
+        {
+            try { File.AppendAllText(log, "exception=" + error + "\r\n"); } catch { }
+            return 3;
+        }
+    }
+
+    private static void FloeSshEndToEndLaunch()
+    {
+        var directory = NewRoot("floe-ssh-e2e");
+        WriteFloeFixture(directory, false);
+        FloeSshSessions.ClearCache();
+        var session = FloeSshSessions.LoadFrom(directory).Sessions.Find(item => item.ID == "session-password");
+        Check(FloeSshSessions.DecryptPassword(directory, session) == FloeTestPassword, "End-to-end fixture password decrypts before launch");
+        var fakeDirectory = NewRoot("fake-ssh");
+        var fakeSsh = Path.Combine(fakeDirectory, "ssh.exe");
+        File.Copy(Application.ExecutablePath, fakeSsh, true);
+        foreach (var dll in Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "*.dll"))
+            File.Copy(dll, Path.Combine(fakeDirectory, Path.GetFileName(dll)), true);
+        var resultPath = Path.Combine(fakeDirectory, "askpass-result.txt");
+        if (File.Exists(resultPath)) File.Delete(resultPath);
+        if (File.Exists(resultPath + ".log")) File.Delete(resultPath + ".log");
+
+        var previousPath = Environment.GetEnvironmentVariable("PATH");
+        var previousResult = Environment.GetEnvironmentVariable("DESKMELD_FAKE_SSH_RESULT");
+        var previousConfiguration = AppConfiguration.DirectoryPath;
+        Environment.SetEnvironmentVariable("PATH", fakeDirectory + ";" + previousPath);
+        Environment.SetEnvironmentVariable("DESKMELD_FAKE_SSH_RESULT", resultPath);
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, NewRoot("floe-ssh-e2e-settings"));
+        var previousContext = SynchronizationContext.Current;
+        var pump = new PumpSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(pump);
+        try
+        {
+            using (var form = new MainForm())
+            {
+                form.Show();
+                form.Activate();
+                Application.DoEvents();
+                var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                var workspace = workspaces.Last();
+                var launcher = workspace.Launchers[0];
+                typeof(BrowserLauncherTile).GetProperty("FloeDataDirectory", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .SetValue(launcher, directory, null);
+                launcher.SetBrowser("powershell");
+                typeof(MainForm).GetMethod("SshSessionSelected", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(form, new object[] { launcher, session });
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                while (!(workspace.ActivePane is TerminalTile) && watch.ElapsedMilliseconds < 8000) { pump.Pump(); Application.DoEvents(); Thread.Sleep(20); }
+                var status = (Label)typeof(BrowserLauncherTile).GetField("status", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+                Check(workspace.ActivePane is TerminalTile, "Clicking an SSH session replaces the launcher with a terminal: " +
+                    workspace.ActivePane.GetType().Name + ", panes=" + workspace.Panes.Count + ", status=" + status.Text);
+                var terminalForWait = workspace.ActivePane as TerminalTile;
+                watch.Restart();
+                while (terminalForWait != null && terminalForWait.Session.Process == null && watch.ElapsedMilliseconds < 15000) { pump.Pump(); Application.DoEvents(); Thread.Sleep(20); }
+                watch.Restart();
+                while (!File.Exists(resultPath) && watch.ElapsedMilliseconds < 30000) { pump.Pump(); Application.DoEvents(); Thread.Sleep(20); }
+                var terminalOutput = workspace.ActivePane is TerminalTile ? ((TerminalTile)workspace.ActivePane).Session.GetConsoleText() : "";
+                var resultText = File.Exists(resultPath) ? File.ReadAllText(resultPath) : "<missing>";
+                var logText = File.Exists(resultPath + ".log") ? File.ReadAllText(resultPath + ".log") : "<missing>";
+                var terminal = workspace.ActivePane as TerminalTile;
+                var terminalStatus = terminal == null ? "" : Convert.ToString(typeof(TerminalTile).GetField("status", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(terminal) is Label
+                    ? ((Label)typeof(TerminalTile).GetField("status", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(terminal)).Text : "");
+                var processState = terminal == null || terminal.Session.Process == null ? "<no-process>" : (terminal.Session.Process.HasExited ? "<exited>" : "<running>");
+                Check(File.Exists(resultPath) && File.ReadAllText(resultPath) == FloeTestPassword,
+                    "Generated SSH launch supplies the decrypted password through askpass: " + resultText + " | " + terminalOutput +
+                    " | log=" + logText + " | status=" + terminalStatus + " | process=" + processState);
+                form.Close();
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", previousPath);
+            Environment.SetEnvironmentVariable("DESKMELD_FAKE_SSH_RESULT", previousResult);
+            typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, previousConfiguration);
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private static void WriteFloeFixture(string directory, bool oneSession)
+    {
+        File.WriteAllText(Path.Combine(directory, "session.key"), FloeTestKey, new UTF8Encoding(false));
+        var sessions = oneSession
+            ? @"[{ ""id"": ""session-password"", ""name"": ""测试服务器"", ""protocol"": ""sftp"", ""host"": ""host.example"", ""port"": 2222, ""user"": ""root"", ""auth_method"": ""password"", ""secret"": """ + FloeTestSecret + @""", ""group"": ""我的设备"", ""terminal_auto_password"": true }]"
+            : @"[
+              { ""id"": ""session-password"", ""name"": ""测试服务器"", ""protocol"": ""sftp"", ""host"": ""host.example"", ""port"": 2222, ""user"": ""root"", ""auth_method"": ""password"", ""secret"": """ + FloeTestSecret + @""", ""group"": ""我的设备"", ""ssh_keep_alive"": true, ""server_alive_interval"": 30, ""server_alive_count_max"": 4, ""terminal_auto_password"": true },
+              { ""id"": ""session-key"", ""name"": ""Key 服务器"", ""protocol"": ""sftp"", ""host"": ""key.example"", ""port"": 22, ""user"": ""cat"", ""auth_method"": ""key"", ""private_key"": ""C:\\keys\\id_ed25519"", ""group"": ""NAS"", ""terminal_auto_password"": true },
+              { ""id"": ""session-ftp"", ""name"": ""FTP"", ""protocol"": ""ftp"", ""host"": ""ftp.example"", ""port"": 21, ""user"": ""anonymous"", ""group"": ""其他"" }
+            ]";
+        File.WriteAllText(Path.Combine(directory, "sessions.json"), sessions, new UTF8Encoding(false));
     }
     private static void TerminalLifecycle()
     {

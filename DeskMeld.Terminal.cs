@@ -18,6 +18,7 @@ internal sealed class TerminalTile : Panel, IMessageFilter
     private readonly TerminalViewConnection connection;
     private readonly TerminalScrollStyle scrollStyle;
     private readonly TerminalNativeLifetime nativeLifetime;
+    private readonly IDisposable lifetime;
     private readonly Label status;
     private readonly HashSet<Keys> heldClipboardKeys = new HashSet<Keys>();
     private bool started;
@@ -35,9 +36,10 @@ internal sealed class TerminalTile : Panel, IMessageFilter
     internal bool ScrollbarVisible { get { return scrollStyle.IsVisible; } }
     internal double ScrollbarMaximum { get { return scrollStyle.Maximum; } }
 
-    public TerminalTile(string workingDirectory, string command = null, string kind = "powershell", string wslDistribution = null)
+    public TerminalTile(string workingDirectory, string command = null, string kind = "powershell", string wslDistribution = null, IDisposable lifetime = null)
     {
         WorkingDirectory = workingDirectory; Kind = kind; WslDistribution = wslDistribution;
+        this.lifetime = lifetime;
         BackColor = Color.FromArgb(12, 12, 12);
         AccessibleName = DisplayName + " 终端";
         session = new TerminalSession();
@@ -194,7 +196,11 @@ internal sealed class TerminalTile : Panel, IMessageFilter
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { Shutdown(); scrollStyle.Dispose(); }
+        if (disposing)
+        {
+            Shutdown(); scrollStyle.Dispose();
+            if (lifetime != null) lifetime.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

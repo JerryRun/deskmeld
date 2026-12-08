@@ -25,7 +25,7 @@ internal sealed class BookmarkTree : Control
     private bool draggingThumb, hoveringScrollbar;
     private int dragOffset;
     private string tooltipText;
-    public event Action<string> BookmarkSelected;
+    public event Action<BrowserBookmarkNode> ItemActivated;
 
     public BookmarkTree()
     {
@@ -197,11 +197,7 @@ internal sealed class BookmarkTree : Control
             if (expanded.Contains(node)) expanded.Remove(node); else expanded.Add(node);
             RebuildRows(); EnsureNodeVisible(node);
         }
-        else
-        {
-            var handler = BookmarkSelected;
-            if (handler != null && !String.IsNullOrWhiteSpace(node.Url)) handler(node.Url);
-        }
+        else Activate(node);
         Invalidate();
     }
 
@@ -296,7 +292,7 @@ internal sealed class BookmarkTree : Control
     {
         var node = rows[index].Node;
         if (node.IsFolder) ToggleSelected(node);
-        else if (BookmarkSelected != null && !String.IsNullOrWhiteSpace(node.Url)) BookmarkSelected(node.Url);
+        else Activate(node);
     }
 
     private void ToggleOrChild(int index)
@@ -319,6 +315,12 @@ internal sealed class BookmarkTree : Control
     {
         if (expanded.Contains(node)) expanded.Remove(node); else expanded.Add(node);
         RebuildRows(); EnsureNodeVisible(node); Invalidate();
+    }
+
+    private void Activate(BrowserBookmarkNode node)
+    {
+        var handler = ItemActivated;
+        if (handler != null && !node.IsFolder) handler(node);
     }
 
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }

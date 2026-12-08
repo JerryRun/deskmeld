@@ -105,9 +105,12 @@ internal sealed class BrowserLauncherTile : Panel
     private readonly Label bookmarkTitle, bookmarkHint;
     private readonly BookmarkTree bookmarks;
     private readonly List<BrowserBookmarkNode> bookmarkRoots = new List<BrowserBookmarkNode>();
+    private readonly List<FloeSshSession> sshSessions = new List<FloeSshSession>();
     private Task<List<BrowserBookmarkNode>> bookmarkTask;
+    private Task<FloeSshSessionResult> sshTask;
     private string bookmarkTaskKind;
     private int bookmarkLoadVersion, bookmarkAppliedVersion = -1;
+    private int sshLoadVersion, sshAppliedVersion = -1;
     private bool startupLoading;
     public bool IsStartupLoading { get { return startupLoading; } }
     private bool layingOut;
@@ -116,16 +119,20 @@ internal sealed class BrowserLauncherTile : Panel
     private readonly Task<string[]> distributionTask;
     public event Action<BrowserLauncherTile, string, string> Submit;
     public event Action<BrowserLauncherTile> Cancel;
+    public event Action<BrowserLauncherTile, FloeSshSession> SshSelected;
     public bool Busy { get; private set; }
     public bool PrivateMode { get { return privacy.Checked && !IsTerminal; } }
     public bool IsTerminal { get { return kind == "powershell" || kind == WslShell.Kind; } }
+    public bool IsPowerShell { get { return kind == "powershell"; } }
     public string BrowserKind { get { return kind; } }
+    public string FloeDataDirectory { get; private set; }
     public string Url { get { return url.Text.Trim(); } }
     public string WslDistribution { get { return (string)distributions.SelectedItem; } }
     public string SavedWslDistribution { get; set; }
-    public BrowserLauncherTile(Task<string[]> distributionTask)
+    public BrowserLauncherTile(Task<string[]> distributionTask, string floeDataDirectory = null)
     {
         this.distributionTask = distributionTask;
+        FloeDataDirectory = String.IsNullOrWhiteSpace(floeDataDirectory) ? FloeSshSessions.DefaultDirectory : floeDataDirectory;
         BackColor = Color.FromArgb(12, 12, 12); Margin = Padding.Empty; AutoScroll = true;
         card = new RoundedCard { Size = new Size(520, 428), BackColor = Color.FromArgb(24, 24, 24), BorderColor = Color.FromArgb(48, 48, 48), Radius = 14 };
         title = Label("新建窗格", 21, Color.FromArgb(241, 243, 245));
@@ -159,7 +166,7 @@ internal sealed class BrowserLauncherTile : Panel
         bookmarkTitle = Label("浏览器收藏夹", 10, Color.FromArgb(211, 215, 221));
         bookmarkHint = Label("", 9, Color.FromArgb(143, 150, 159));
         bookmarks = new BookmarkTree { TabIndex = 0 };
-        bookmarks.BookmarkSelected += delegate(string value) { url.Text = value; };
+        bookmarks.ItemActivated += BookmarkActivated;
         bookmarkCard.Controls.Add(bookmarkTitle); bookmarkCard.Controls.Add(bookmarkHint); bookmarkCard.Controls.Add(bookmarks);
         card.Controls.AddRange(new Control[] { title, hint, distributionLabel, distributions, fieldLabel, input, privacy, modeHint, open, status, loader, loadingText, bookmarkCard }); Controls.Add(card);
         Resize += delegate { LayoutCard(); };
@@ -202,7 +209,7 @@ internal sealed class BrowserLauncherTile : Panel
         loadingText.Visible = loader.Visible = false;
         int available = Math.Max(196, ClientSize.Width - 32);
         const int bookmarkWidth = 196, bookmarkGap = 12;
-        bool withBookmarks = !IsTerminal && available >= 560;
+        bool withBookmarks = (kind == "powershell" || !IsTerminal) && available >= 560;
         int formWidth = withBookmarks ? Math.Min(520, available - 48 - bookmarkWidth - bookmarkGap) : Math.Min(520, available);
         if (withBookmarks && formWidth < 320) withBookmarks = false;
         if (!withBookmarks) formWidth = Math.Min(520, available);
@@ -264,10 +271,13 @@ internal sealed class BrowserLauncherTile : Panel
     }
     private void ReloadBookmarks()
     {
+        sshLoadVersion++;
+        if (kind == "powershell") { ReloadSshSessions(); return; }
         var version = ++bookmarkLoadVersion;
         bookmarkRoots.Clear();
         bookmarkTask = null; bookmarkTaskKind = null;
         bookmarkTitle.Text = kind == "chrome" ? "Chrome 收藏夹" : "Edge 收藏夹";
+        bookmarks.AccessibleName = bookmarkTitle.Text;
         if (IsTerminal) { bookmarks.SetRoots(bookmarkRoots); bookmarkHint.Text = ""; return; }
         var cached = BrowserBookmarks.TryGetCached(kind);
         if (cached != null)
@@ -284,6 +294,67 @@ internal sealed class BrowserLauncherTile : Panel
         bookmarkTaskKind = requestedKind;
         bookmarkTask = Task.Run(() => BrowserBookmarks.Load(requestedKind));
         bookmarkTask.ContinueWith(task => ApplyBookmarkTask(task, version, requestedKind), TaskScheduler.Default);
+    }
+    private void ReloadSshSessions()
+    {
+        var version = ++sshLoadVersion;
+        sshSessions.Clear();
+        sshTask = null;
+        bookmarkTitle.Text = "SSH 会话";
+        bookmarks.AccessibleName = bookmarkTitle.Text;
+        var cached = FloeSshSessions.TryGetCached(FloeDataDirectory);
+        if (cached != null)
+        {
+            ApplySshResult(cached);
+            sshAppliedVersion = version;
+        }
+        else
+        {
+            bookmarks.SetRoots(new List<BrowserBookmarkNode>());
+            bookmarkHint.Text = "正在读取 Floe 会话…";
+        }
+        sshTask = Task.Run(() => FloeSshSessions.LoadFrom(FloeDataDirectory));
+        sshTask.ContinueWith(task => ApplySshTask(task, version), TaskScheduler.Default);
+    }
+    private void ApplySshTask(Task<FloeSshSessionResult> task, int version)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke((Action)delegate { ShowSshTask(task, version); }); }
+        catch (InvalidOperationException) { }
+    }
+    private void ShowSshTask(Task<FloeSshSessionResult> task, int version)
+    {
+        if (IsDisposed || version != sshLoadVersion || version == sshAppliedVersion || kind != "powershell") return;
+        sshAppliedVersion = version;
+        if (task.Status == TaskStatus.RanToCompletion) ApplySshResult(task.Result);
+        else
+        {
+            sshSessions.Clear();
+            bookmarks.SetRoots(new List<BrowserBookmarkNode>());
+            bookmarkHint.Text = "无法读取 Floe 会话配置";
+        }
+        LayoutCard();
+    }
+    private void ApplySshResult(FloeSshSessionResult result)
+    {
+        sshSessions.Clear();
+        if (result != null) sshSessions.AddRange(result.Sessions);
+        bookmarks.SetRoots(FloeSshSessions.BuildTree(sshSessions));
+        if (result != null && !String.IsNullOrEmpty(result.Error)) bookmarkHint.Text = "无法读取 Floe 会话配置";
+        else if (result == null || !result.ConfigFound) bookmarkHint.Text = "未找到 Floe 会话配置";
+        else bookmarkHint.Text = sshSessions.Count == 0 ? "未找到 SSH 会话" : sshSessions.Count + " 个 SSH 会话";
+    }
+    private void BookmarkActivated(BrowserBookmarkNode node)
+    {
+        if (node == null) return;
+        if (kind == "powershell")
+        {
+            var session = sshSessions.Find(item => String.Equals(item.ID, node.Payload, StringComparison.Ordinal));
+            var handler = SshSelected;
+            if (session != null && handler != null && !Busy) handler(this, session);
+            return;
+        }
+        if (!String.IsNullOrWhiteSpace(node.Url)) url.Text = node.Url;
     }
     private void ApplyBookmarkTask(Task<List<BrowserBookmarkNode>> task, int version, string requestedKind)
     {
@@ -311,6 +382,7 @@ internal sealed class BrowserLauncherTile : Panel
     {
         base.OnHandleCreated(args);
         if (bookmarkTask != null) ApplyBookmarkTask(bookmarkTask, bookmarkLoadVersion, bookmarkTaskKind);
+        if (sshTask != null) ApplySshTask(sshTask, sshLoadVersion);
         if (kind == WslShell.Kind) PopulateDistributions();
     }
     public void WhenWslDistributionsReady(Control owner, Action<Task<string[]>> completed)
