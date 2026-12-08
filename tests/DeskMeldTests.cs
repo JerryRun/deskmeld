@@ -400,7 +400,7 @@ internal static class DeskMeldTests
 
     private const string FloeTestKey = "0123456789abcdef0123456789abcdef";
     private const string FloeTestPassword = "P@ss word 中文";
-    private const string FloeTestSecret = "ZGVza21lbGR0ZXN00cEQjJOU84v9I/uQzPiIO1Ohe5t/WCoCbffWpG0CfE0=";
+    private const string FloeTestSecret = "ZGVza21lbGR0ZXN00cEQjJOU84v9I/uQzPiIO1Ohe5t/WCoCbffWpG0CfE0";
 
     private static void FloeSshConfiguration()
     {
@@ -417,6 +417,8 @@ internal static class DeskMeldTests
         Check(key != null && key.AuthMethod == "key" && key.PrivateKey.EndsWith("id_ed25519"), "Parse SSH key session metadata");
         Check(key.TerminalAutoPassword, "Missing terminal_auto_password defaults to enabled");
         Check(FloeSshSessions.DecryptPassword(directory, password) == FloeTestPassword, "Decrypt Floe AES-256-GCM password");
+        Check(FloeSecretCipher.Decrypt(Encoding.UTF8.GetBytes(FloeTestKey), FloeTestSecret + "=") == FloeTestPassword,
+            "Decrypt a padded Floe secret for backward compatibility");
         var tree = FloeSshSessions.BuildTree(first.Sessions);
         Check(tree.Count == 2 && tree[0].Children.Count > 0, "Group SSH sessions for the launcher");
         Check(tree.SelectMany(node => node.Children).Any(node => node.Payload == "session-password"), "SSH tree rows carry the session ID");
@@ -532,7 +534,8 @@ internal static class DeskMeldTests
         if (!File.Exists(Path.Combine(directory, "sessions.json"))) return;
         var result = FloeSshSessions.LoadFrom(directory);
         Check(result.ConfigFound && String.IsNullOrEmpty(result.Error), "Read the live Floe SSH configuration");
-        var session = result.Sessions.Find(item => item.HasPassword && item.TerminalAutoPassword);
+        var session = result.Sessions.Find(item => item.HasPassword && item.TerminalAutoPassword && item.Secret.Length % 4 != 0) ??
+            result.Sessions.Find(item => item.HasPassword && item.TerminalAutoPassword);
         if (session == null) return;
         var password = FloeSshSessions.DecryptPassword(directory, session);
         Check(password != null && password.Length >= 0, "Decrypt a live Floe password");

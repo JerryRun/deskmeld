@@ -263,9 +263,7 @@ internal static class FloeSecretCipher
     public static string Decrypt(byte[] keyBytes, string encoded)
     {
         if (keyBytes == null || keyBytes.Length != 32) throw new InvalidOperationException("Floe 的 session.key 长度必须是 32 字节。");
-        byte[] data;
-        try { data = Convert.FromBase64String(encoded ?? ""); }
-        catch (FormatException error) { throw new InvalidOperationException("Floe 保存的密码格式无效。", error); }
+        var data = DecodeBase64(encoded);
         if (data.Length < NonceSize + TagSize) throw new InvalidOperationException("Floe 保存的密码数据不完整。");
 
         var nonce = new byte[NonceSize];
@@ -315,5 +313,16 @@ internal static class FloeSecretCipher
     private static void Check(int status, string operation)
     {
         if (status != 0) throw new InvalidOperationException(operation + "失败（BCrypt 0x" + status.ToString("X8") + "）。");
+    }
+
+    private static byte[] DecodeBase64(string encoded)
+    {
+        var value = (encoded ?? "").Trim();
+        if (value.Length == 0) throw new InvalidOperationException("Floe 保存的密码格式无效。");
+        var remainder = value.Length % 4;
+        if (remainder == 1) throw new InvalidOperationException("Floe 保存的密码格式无效。");
+        if (remainder != 0) value += new string('=', 4 - remainder);
+        try { return Convert.FromBase64String(value); }
+        catch (FormatException error) { throw new InvalidOperationException("Floe 保存的密码格式无效。", error); }
     }
 }

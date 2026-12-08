@@ -31,8 +31,18 @@ internal sealed class BookmarkTree : Control
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         BackColor = Color.FromArgb(20, 20, 20); ForeColor = Color.Gainsboro;
-        Font = new Font("Segoe UI", 9); TabStop = true; Cursor = Cursors.Default;
+        Font = CreateListFont(); TabStop = true; Cursor = Cursors.Default;
         AccessibleRole = AccessibleRole.List; AccessibleName = "浏览器收藏夹";
+    }
+
+    private static Font CreateListFont()
+    {
+        foreach (var name in new[] { "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI" })
+        {
+            try { return new Font(name, 9f); }
+            catch (ArgumentException) { }
+        }
+        return new Font(FontFamily.GenericSansSerif, 9f);
     }
 
     public void SetRoots(List<BrowserBookmarkNode> value)
