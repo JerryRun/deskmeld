@@ -1472,7 +1472,6 @@ internal sealed class MainForm : Form
     {
         var workspace = workspaces.FirstOrDefault(item => item.Launchers.Contains(launcher)); if (workspace == null || (launcher.Busy && !launcher.IsStartupLoading)) return;
         if (!launcher.IsStartupLoading) NoteUserActivity();
-        var startupRestore = launcher.IsStartupLoading;
         if (processName == WslShell.Kind)
         {
             OpenWslPane(workspace, launcher, url);
@@ -1490,8 +1489,7 @@ internal sealed class MainForm : Form
         Uri parsed; if (!Uri.TryCreate(url, UriKind.Absolute, out parsed) || (parsed.Scheme != "http" && parsed.Scheme != "https")) { launcher.SetError("请输入有效的 http 或 https 地址。"); return; }
         launcher.SetBusy("正在启动 " + parsed.Host + "...");
         await launchLock.WaitAsync();
-        Func<bool> canceled = () => closing || launcher.IsDisposed || workspace.IsDisposed || !workspace.Launchers.Contains(launcher) ||
-            (startupRestore && IsUserActive());
+        Func<bool> canceled = () => closing || launcher.IsDisposed || workspace.IsDisposed || !workspace.Launchers.Contains(launcher);
         try
         {
             if (!canceled()) await MountBrowserInPane(workspace, launcher, processName, parsed, canceled);
@@ -1948,22 +1946,8 @@ internal sealed class MainForm : Form
             // Restore one pane at a time so a manually-created pane can take
             // the launch slot as soon as it is requested.
             await LaunchAsync(launcher, launcher.BrowserKind, launcher.Url);
-            if (launcher.IsStartupLoading && (launcher.BrowserKind == "msedge" || launcher.BrowserKind == "chrome"))
-                RequeueStartupPane(launcher);
             await Task.Delay(20);
         }
-    }
-    private void RequeueStartupPane(BrowserLauncherTile launcher)
-    {
-        var workspace = workspaces.FirstOrDefault(item => !item.IsDisposed && item.Launchers.Contains(launcher));
-        if (workspace == null || !launcher.IsStartupLoading) return;
-        List<BrowserLauncherTile> pending;
-        if (!startupPending.TryGetValue(workspace, out pending))
-        {
-            pending = new List<BrowserLauncherTile>();
-            startupPending[workspace] = pending;
-        }
-        if (!pending.Contains(launcher)) pending.Add(launcher);
     }
     private async void ScheduleStartupPanes()
     {
