@@ -1095,17 +1095,17 @@ internal sealed class MainForm : Form
         {
             foreach (var bookmark in startupWorkspaces) RestoreWorkspaceFavorite(bookmark, new List<BrowserLauncherTile>());
             SelectWorkspace(workspaces[0]);
-            Shown += delegate
-            {
-                startupRestoreReady = true;
-                ScheduleStartupPanes();
-            };
         }
         else
         {
             AddWorkspace("工作区 1");
             if (startingForTerminal) initialTerminalWorkspace = selectedWorkspace;
         }
+        Shown += delegate
+        {
+            startupRestoreReady = true;
+            ScheduleStartupPanes();
+        };
         browserMonitor.Tick += delegate { RemoveClosedBrowsers(); }; browserMonitor.Start();
         FormClosed += delegate { browserMonitor.Dispose(); if (Icon != null) Icon.Dispose(); appIcon = null; };
     }

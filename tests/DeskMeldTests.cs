@@ -110,6 +110,7 @@ internal static class DeskMeldTests
                 Run("Floe SSH end-to-end launch", FloeSshEndToEndLaunch);
                 Run("Live Floe SSH session launch", FloeSshLiveSessionLaunch);
                 Run("Terminal host startup", TerminalHostStartup);
+                Run("Saved workspace launch", SavedWorkspaceLaunch);
                 Console.WriteLine("PASS: " + assertions + " assertions");
                 return 0;
             }
@@ -652,6 +653,41 @@ internal static class DeskMeldTests
             {
                 var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(terminalHost);
                 Check(workspaces.Count == 1, "Terminal host skips startup workspace restore");
+            }
+        }
+        finally { typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, previous); }
+    }
+
+    private static void SavedWorkspaceLaunch()
+    {
+        var directory = NewRoot("saved-workspace-launch");
+        var previous = AppConfiguration.DirectoryPath;
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+        try
+        {
+            File.WriteAllLines(Path.Combine(directory, "settings.txt"), new[] { "196795", "196621", "True", "True", "240" });
+            var bookmarks = new[]
+            {
+                new WorkspaceBookmark
+                {
+                    Id = "saved-terminal", Name = "Saved terminal", OpenOnStartup = false,
+                    Panes = new List<PaneBookmark> { new PaneBookmark { Browser = "powershell", Launcher = false, WorkingDirectory = directory } }
+                }
+            };
+            var serializer = new XmlSerializer(typeof(WorkspaceBookmark[]));
+            using (var writer = new StreamWriter(Path.Combine(directory, "workspaces.xml"))) serializer.Serialize(writer, bookmarks);
+            using (var form = new MainForm())
+            {
+                form.Show(); Application.DoEvents();
+                var saved = ((List<WorkspaceBookmark>)typeof(MainForm).GetField("workspaceFavorites", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form)).Single(item => item.Id == "saved-terminal");
+                Invoke(form, "OpenWorkspaceFavorite", saved);
+                var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                var workspace = workspaces.Last();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                while (!(workspace.ActivePane is TerminalTile) && watch.ElapsedMilliseconds < 8000)
+                { Application.DoEvents(); Thread.Sleep(20); }
+                Check(workspace.ActivePane is TerminalTile, "Opening a saved workspace starts its deferred pane");
+                form.Close();
             }
         }
         finally { typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, previous); }
