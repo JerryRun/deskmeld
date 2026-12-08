@@ -953,6 +953,9 @@ internal sealed class MainForm : Form
     private readonly Panel deck = new Panel();
     private Workspace selectedWorkspace;
     private Workspace initialTerminalWorkspace;
+    private readonly Dictionary<Workspace, List<BrowserLauncherTile>> startupPending = new Dictionary<Workspace, List<BrowserLauncherTile>>();
+    private bool startupRestoreReady;
+    private int lastUserActivityTick;
     private readonly FlowLayoutPanel tabButtons = new FlowLayoutPanel();
     private Panel headerTabsHost, tabActions, tabViewport;
     private Button tabBackward, tabForward;
@@ -1090,10 +1093,14 @@ internal sealed class MainForm : Form
         var startupWorkspaces = workspaceFavorites.Where(item => item.OpenOnStartup).ToArray();
         if (!startingForTerminal && autoOpenWorkspaceFavorites && startupWorkspaces.Length > 0)
         {
-            var pending = new List<BrowserLauncherTile>();
-            foreach (var bookmark in startupWorkspaces) RestoreWorkspaceFavorite(bookmark, pending);
+            foreach (var bookmark in startupWorkspaces) RestoreWorkspaceFavorite(bookmark, new List<BrowserLauncherTile>());
             SelectWorkspace(workspaces[0]);
-            Shown += delegate { StartRestoredPanes(pending); };
+            Shown += delegate
+            {
+                startupRestoreReady = true;
+                StartWorkspaceStartupPanes(selectedWorkspace);
+                ScheduleInactiveStartupPanes();
+            };
         }
         else
         {
@@ -1205,6 +1212,7 @@ internal sealed class MainForm : Form
             foreach (var tile in item.Tiles) if (item == workspace) tile.ShowBrowser(); else tile.HideBrowser();
         }
         workspace.BringToFront(); workspace.LayoutPanes(); RefreshTabButtons();
+        StartWorkspaceStartupPanes(workspace);
     }
     private bool updatingTabWidths;
     private int tabItemWidth = 180;
@@ -1386,6 +1394,7 @@ internal sealed class MainForm : Form
     private void CloseWorkspace(Workspace workspace)
     {
         if (closing || !workspaces.Contains(workspace)) return;
+        startupPending.Remove(workspace);
         var wasSelected = selectedWorkspace == workspace;
         workspaces.Remove(workspace);
         if (wasSelected) selectedWorkspace = null;
@@ -1435,6 +1444,7 @@ internal sealed class MainForm : Form
     private void AddLauncher(string presetUrl) { AddLauncher(presetUrl, PaneSplitDirection.LeftRight); }
     private void AddLauncher(string presetUrl, PaneSplitDirection direction)
     {
+        NoteUserActivity();
         var workspace = CurrentWorkspace(); if (workspace == null) return;
         AddWorkspaceLauncher(workspace, "msedge", presetUrl, direction, false);
     }
@@ -1452,6 +1462,7 @@ internal sealed class MainForm : Form
     private async void LauncherSubmitted(BrowserLauncherTile launcher, string processName, string url)
     {
         var workspace = workspaces.FirstOrDefault(item => item.Launchers.Contains(launcher)); if (workspace == null || (launcher.Busy && !launcher.IsStartupLoading)) return;
+        if (!launcher.IsStartupLoading) NoteUserActivity();
         if (processName == WslShell.Kind)
         {
             OpenWslPane(workspace, launcher, url);
@@ -1883,7 +1894,6 @@ internal sealed class MainForm : Form
     {
         var pending = new List<BrowserLauncherTile>();
         SelectWorkspace(RestoreWorkspaceFavorite(bookmark, pending));
-        StartRestoredPanes(pending);
     }
     private Workspace RestoreWorkspaceFavorite(WorkspaceBookmark bookmark, List<BrowserLauncherTile> pending)
     {
@@ -1899,12 +1909,43 @@ internal sealed class MainForm : Form
         }
         if (workspace.Panes.Count == 0) AddWorkspaceLauncher(workspace, "msedge", null);
         workspace.RestoreLayout(bookmark.Layout);
+        if (pending.Count > 0) startupPending[workspace] = pending;
         return workspace;
     }
-    private void StartRestoredPanes(List<BrowserLauncherTile> pending)
+    private void NoteUserActivity()
+    {
+        lastUserActivityTick = Environment.TickCount;
+    }
+    private void StartWorkspaceStartupPanes(Workspace workspace)
+    {
+        if (!startupRestoreReady || workspace == null || workspace.IsDisposed) return;
+        List<BrowserLauncherTile> pending;
+        if (!startupPending.TryGetValue(workspace, out pending)) return;
+        startupPending.Remove(workspace);
+        StartRestoredPanes(pending);
+    }
+    private async void StartRestoredPanes(List<BrowserLauncherTile> pending)
     {
         foreach (var launcher in pending)
-            if (!launcher.IsDisposed && launcher.IsStartupLoading) LauncherSubmitted(launcher, launcher.BrowserKind, launcher.Url);
+        {
+            if (launcher.IsDisposed || !launcher.IsStartupLoading) continue;
+            LauncherSubmitted(launcher, launcher.BrowserKind, launcher.Url);
+            // Let input and newly-created panes run between startup restores.
+            await Task.Delay(20);
+        }
+    }
+    private async void ScheduleInactiveStartupPanes()
+    {
+        await Task.Delay(800);
+        while (!closing)
+        {
+            while (!closing && unchecked(Environment.TickCount - lastUserActivityTick) < 1500)
+                await Task.Delay(200);
+            var workspace = workspaces.FirstOrDefault(item => startupPending.ContainsKey(item));
+            if (workspace == null) break;
+            StartWorkspaceStartupPanes(workspace);
+            await Task.Delay(600);
+        }
     }
     private void AddFavorite(string name, string url) { if (favoriteItems.Any(item => item.Url.Equals(url, StringComparison.OrdinalIgnoreCase))) return; AddFavoriteMemory(name, url); SaveFavorites(); RefreshFavorites(); }
     private void AddFavoriteMemory(string name, string url) { if (!favoriteItems.Any(item => item.Url.Equals(url, StringComparison.OrdinalIgnoreCase))) favoriteItems.Add(new FavoriteItem { Name = name, Url = url }); }
@@ -2096,6 +2137,7 @@ internal sealed class MainForm : Form
     }
     private void AddPowerShell()
     {
+        NoteUserActivity();
         var workspace = CurrentWorkspace(); if (workspace == null) return;
         var launcher = AddWorkspaceLauncher(workspace, "powershell", null);
         LauncherSubmitted(launcher, "powershell", launcher.Url);
