@@ -1098,8 +1098,7 @@ internal sealed class MainForm : Form
             Shown += delegate
             {
                 startupRestoreReady = true;
-                StartWorkspaceStartupPanes(selectedWorkspace);
-                ScheduleInactiveStartupPanes();
+                ScheduleStartupPanes();
             };
         }
         else
@@ -1461,8 +1460,13 @@ internal sealed class MainForm : Form
     }
     private async void LauncherSubmitted(BrowserLauncherTile launcher, string processName, string url)
     {
+        await LaunchAsync(launcher, processName, url);
+    }
+    private async Task LaunchAsync(BrowserLauncherTile launcher, string processName, string url)
+    {
         var workspace = workspaces.FirstOrDefault(item => item.Launchers.Contains(launcher)); if (workspace == null || (launcher.Busy && !launcher.IsStartupLoading)) return;
         if (!launcher.IsStartupLoading) NoteUserActivity();
+        var startupRestore = launcher.IsStartupLoading;
         if (processName == WslShell.Kind)
         {
             OpenWslPane(workspace, launcher, url);
@@ -1480,7 +1484,8 @@ internal sealed class MainForm : Form
         Uri parsed; if (!Uri.TryCreate(url, UriKind.Absolute, out parsed) || (parsed.Scheme != "http" && parsed.Scheme != "https")) { launcher.SetError("请输入有效的 http 或 https 地址。"); return; }
         launcher.SetBusy("正在启动 " + parsed.Host + "...");
         await launchLock.WaitAsync();
-        Func<bool> canceled = () => closing || launcher.IsDisposed || workspace.IsDisposed || !workspace.Launchers.Contains(launcher);
+        Func<bool> canceled = () => closing || launcher.IsDisposed || workspace.IsDisposed || !workspace.Launchers.Contains(launcher) ||
+            (startupRestore && IsUserActive());
         try
         {
             if (!canceled()) await MountBrowserInPane(workspace, launcher, processName, parsed, canceled);
@@ -1916,6 +1921,10 @@ internal sealed class MainForm : Form
     {
         lastUserActivityTick = Environment.TickCount;
     }
+    private bool IsUserActive()
+    {
+        return !closing && unchecked(Environment.TickCount - lastUserActivityTick) < 1500;
+    }
     private void StartWorkspaceStartupPanes(Workspace workspace)
     {
         if (!startupRestoreReady || workspace == null || workspace.IsDisposed) return;
@@ -1928,20 +1937,37 @@ internal sealed class MainForm : Form
     {
         foreach (var launcher in pending)
         {
+            while (IsUserActive()) await Task.Delay(200);
             if (launcher.IsDisposed || !launcher.IsStartupLoading) continue;
-            LauncherSubmitted(launcher, launcher.BrowserKind, launcher.Url);
-            // Let input and newly-created panes run between startup restores.
+            // Restore one pane at a time so a manually-created pane can take
+            // the launch slot as soon as it is requested.
+            await LaunchAsync(launcher, launcher.BrowserKind, launcher.Url);
+            if (launcher.IsStartupLoading && (launcher.BrowserKind == "msedge" || launcher.BrowserKind == "chrome"))
+                RequeueStartupPane(launcher);
             await Task.Delay(20);
         }
     }
-    private async void ScheduleInactiveStartupPanes()
+    private void RequeueStartupPane(BrowserLauncherTile launcher)
     {
-        await Task.Delay(800);
+        var workspace = workspaces.FirstOrDefault(item => !item.IsDisposed && item.Launchers.Contains(launcher));
+        if (workspace == null || !launcher.IsStartupLoading) return;
+        List<BrowserLauncherTile> pending;
+        if (!startupPending.TryGetValue(workspace, out pending))
+        {
+            pending = new List<BrowserLauncherTile>();
+            startupPending[workspace] = pending;
+        }
+        if (!pending.Contains(launcher)) pending.Add(launcher);
+    }
+    private async void ScheduleStartupPanes()
+    {
+        await Task.Delay(600);
         while (!closing)
         {
-            while (!closing && unchecked(Environment.TickCount - lastUserActivityTick) < 1500)
-                await Task.Delay(200);
-            var workspace = workspaces.FirstOrDefault(item => startupPending.ContainsKey(item));
+            while (IsUserActive()) await Task.Delay(200);
+            var workspace = selectedWorkspace != null && startupPending.ContainsKey(selectedWorkspace)
+                ? selectedWorkspace
+                : workspaces.FirstOrDefault(item => startupPending.ContainsKey(item));
             if (workspace == null) break;
             StartWorkspaceStartupPanes(workspace);
             await Task.Delay(600);
