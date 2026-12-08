@@ -116,7 +116,7 @@ internal static class FloeSshLauncher
 {
     public static FloeSshLaunch Prepare(string floeDirectory, FloeSshSession session)
     {
-        if (session == null) throw new ArgumentException("SSH 会话不能为空。");
+        if (session == null) throw new ArgumentException("Floe 会话不能为空。");
         var password = FloeSshSessions.DecryptPassword(floeDirectory, session);
         var askPass = String.IsNullOrEmpty(password) ? null : new SshAskPassServer(password);
         try

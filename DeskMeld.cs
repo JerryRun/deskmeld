@@ -1486,7 +1486,7 @@ internal sealed class MainForm : Form
     {
         var workspace = workspaces.FirstOrDefault(item => item.Launchers.Contains(launcher));
         if (workspace == null || session == null || (launcher.Busy && !launcher.IsStartupLoading)) return;
-        launcher.SetBusy("正在准备 SSH 会话…");
+        launcher.SetBusy("正在准备 Floe 会话…");
         FloeSshLaunch launch = null;
         TerminalTile terminal = null;
         try
@@ -1507,7 +1507,7 @@ internal sealed class MainForm : Form
         {
             if (terminal != null) terminal.Dispose();
             else if (launch != null) launch.Dispose();
-            if (!launcher.IsDisposed) launcher.SetError("SSH 启动失败：" + error.Message);
+            if (!launcher.IsDisposed) launcher.SetError("Floe 会话启动失败：" + error.Message);
         }
     }
 

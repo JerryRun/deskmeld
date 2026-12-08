@@ -519,11 +519,14 @@ internal static class DeskMeldTests
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var hint = (Label)typeof(BrowserLauncherTile).GetField("bookmarkHint", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
             var title = (Label)typeof(BrowserLauncherTile).GetField("bookmarkTitle", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
-            while (!hint.Text.Contains("个 SSH 会话") && watch.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(20); }
-            Check(title.Text == "SSH 会话", "PowerShell launcher shows the SSH session panel");
-            Check(hint.Text == "2 个 SSH 会话", "PowerShell launcher lists both saved SSH sessions");
+            while (!hint.Text.Contains("个 Floe 会话") && watch.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(20); }
+            Check(title.Text == "Floe 会话", "PowerShell launcher shows the Floe session panel");
+            Check(hint.Text == "2 个 Floe 会话", "PowerShell launcher lists both saved Floe sessions");
             var card = (Control)typeof(BrowserLauncherTile).GetField("bookmarkCard", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
-            Check(card.Visible, "SSH session panel is visible beside the PowerShell fields");
+            Check(card.Visible, "Floe session panel is visible beside the PowerShell fields");
+            var floeHint = (Label)typeof(BrowserLauncherTile).GetField("floeHint", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            Check(floeHint.Visible && floeHint.Text.Contains("Floe") && floeHint.Text.Contains("sessions.json"),
+                "PowerShell launcher explains where Floe sessions come from");
             form.Close();
         }
     }
@@ -723,7 +726,7 @@ internal static class DeskMeldTests
             Check(ReferenceEquals(queryField.GetValue(first.Launchers[0]), discovery) && ReferenceEquals(queryField.GetValue(launcher), discovery),
                 "Both launchers reuse the startup distribution query");
             launcher.SetBrowser(WslShell.Kind);
-            var dropdown = (ComboBox)typeof(BrowserLauncherTile).GetField("distributions", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            var dropdown = (DarkSelect)typeof(BrowserLauncherTile).GetField("distributions", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
             Check(dropdown.Items.Cast<string>().SequenceEqual(installed), "Only installed distributions appear in the WSL dropdown");
             Check(launcher.WslDistribution == distribution, "Preselect the first installed WSL distribution");
             launcher.SetUrl("/tmp");

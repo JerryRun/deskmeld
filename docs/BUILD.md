@@ -86,7 +86,7 @@ build.cmd test --floe
 
 `--notifications` 验证 Codex 使用的 OSC 777/OSC 9 通知与裸响铃的流式解析、Chrome/Edge 收藏夹 JSON（含嵌套文件夹）解析、文件时间戳缓存失效，以及缓存命中时新窗格立即显示收藏。
 
-`--floe` 验证 Floe 启动请求、SSH 会话 JSON 与全局缓存、AES-256-GCM 密码解密、keepalive/端口/私钥参数、askpass 命名管道，以及 PowerShell 创建面板左侧的 SSH 会话列表。若本机存在 `%LOCALAPPDATA%\Floe`，还会用真实配置验证读取和解密路径。
+`--floe` 验证 Floe 启动请求、Floe 会话 JSON 与全局缓存、AES-256-GCM 密码解密、keepalive/端口/私钥参数、askpass 命名管道，以及 PowerShell 创建面板左侧的 Floe 会话列表。若本机存在 `%LOCALAPPDATA%\Floe`，还会用真实配置验证读取和解密路径。
 
 已在本次开发的 Windows 主机上通过 `build.cmd test --feedback --browsers`：基础 33 个断言、选中窗格边缘/布局专项断言、24 轮终端标签关闭压力测试，以及 Edge/Chrome 普通与隐私会话隔离、窗口嵌入验证。系统崩溃日志显示此前的终端销毁焦点回调崩溃时间为 21:50；修复后 24 轮压力测试未产生新的崩溃事件。浏览器日志中的 Chromium 系统组件警告不作为网站兼容性通过的证据。
 

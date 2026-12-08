@@ -88,13 +88,159 @@ internal sealed class LoadingIndicator : Control
     }
 }
 
+internal sealed class DarkSelectRenderer : ToolStripProfessionalRenderer
+{
+    public DarkSelectRenderer() : base(new TabMenuColors()) { RoundedEdges = false; }
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs args)
+    {
+        var font = args.TextFont ?? args.Item.Font;
+        var color = !args.Item.Enabled ? Color.Gray : args.Item.Selected ? Color.White : Color.Gainsboro;
+        var bounds = new Rectangle(14, 0, Math.Max(1, args.Item.Width - 26), args.Item.Height);
+        TextRenderer.DrawText(args.Graphics, args.Text, font, bounds, color,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        if (args.Item.Tag is bool && (bool)args.Item.Tag)
+        {
+            using (var brush = new SolidBrush(Color.FromArgb(101, 177, 232)))
+                args.Graphics.FillRectangle(brush, 6, Math.Max(5, args.Item.Height / 2 - 6), 2, 12);
+        }
+    }
+}
+
+internal sealed class DarkSelect : Control
+{
+    private readonly List<string> items = new List<string>();
+    private readonly ContextMenuStrip menu;
+    private int selectedIndex = -1;
+    private bool hovered, opened;
+
+    public event EventHandler SelectedIndexChanged;
+
+    public DarkSelect()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        BackColor = Color.FromArgb(38, 38, 38); ForeColor = Color.Gainsboro;
+        Font = new Font("Segoe UI", 10);
+        Height = 32; TabStop = true; Cursor = Cursors.Hand;
+        AccessibleRole = AccessibleRole.ComboBox;
+        menu = new ContextMenuStrip
+        {
+            Renderer = new DarkSelectRenderer(),
+            Font = Font,
+            ShowImageMargin = false,
+            ShowCheckMargin = false,
+            Padding = new Padding(0, 4, 0, 4),
+            BackColor = Color.FromArgb(30, 30, 30),
+            ForeColor = Color.Gainsboro,
+        };
+        menu.Closed += delegate { opened = false; Invalidate(); };
+        MouseEnter += delegate { hovered = true; Invalidate(); };
+        MouseLeave += delegate { hovered = false; Invalidate(); };
+        Disposed += delegate { menu.Dispose(); };
+    }
+
+    public List<string> Items { get { return items; } }
+    public int PreferredHeight { get { return 32; } }
+    public string SelectedItem { get { return selectedIndex >= 0 && selectedIndex < items.Count ? items[selectedIndex] : null; } }
+    public int SelectedIndex
+    {
+        get { return selectedIndex; }
+        set
+        {
+            var next = value >= 0 && value < items.Count ? value : -1;
+            if (next == selectedIndex) return;
+            selectedIndex = next; Text = SelectedItem ?? "";
+            var handler = SelectedIndexChanged;
+            if (handler != null) handler(this, EventArgs.Empty);
+            Invalidate();
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs args)
+    {
+        args.Graphics.Clear(Parent == null ? Color.FromArgb(24, 24, 24) : Parent.BackColor);
+        if (Width < 12 || Height < 12) return;
+        args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var active = Enabled && (hovered || Focused || opened);
+        var border = !Enabled ? Color.FromArgb(58, 58, 58) : active ? Color.FromArgb(140, 190, 220) : Color.FromArgb(82, 82, 82);
+        using (var path = ToolChoiceButton.Rounded(0.5f, 0.5f, Width - 1, Height - 1, 6))
+        using (var fill = new SolidBrush(Enabled ? Color.FromArgb(38, 38, 38) : Color.FromArgb(32, 32, 32)))
+        using (var pen = new Pen(border))
+        {
+            args.Graphics.FillPath(fill, path); args.Graphics.DrawPath(pen, path);
+        }
+        var text = SelectedItem ?? "";
+        TextRenderer.DrawText(args.Graphics, text, Font, new Rectangle(12, 0, Math.Max(1, Width - 44), Height),
+            Enabled ? ForeColor : Color.FromArgb(125, 125, 125), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        var centerX = Width - 19; var centerY = Height / 2;
+        using (var pen = new Pen(Enabled ? Color.FromArgb(180, 188, 198) : Color.FromArgb(100, 100, 100), 1.5f))
+            args.Graphics.DrawLines(pen, new[] { new Point(centerX - 4, centerY - 2), new Point(centerX, centerY + 2), new Point(centerX + 4, centerY - 2) });
+        if (Focused && ShowFocusCues)
+            ControlPaint.DrawFocusRectangle(args.Graphics, new Rectangle(3, 3, Math.Max(1, Width - 6), Height - 6), Color.Gainsboro, BackColor);
+    }
+
+    protected override void OnGotFocus(EventArgs args) { base.OnGotFocus(args); Invalidate(); }
+    protected override void OnLostFocus(EventArgs args) { base.OnLostFocus(args); Invalidate(); }
+    protected override bool IsInputKey(Keys keyData)
+    {
+        var key = keyData & Keys.KeyCode;
+        return key == Keys.Up || key == Keys.Down || key == Keys.Enter || key == Keys.Space || base.IsInputKey(keyData);
+    }
+    protected override void OnKeyDown(KeyEventArgs args)
+    {
+        base.OnKeyDown(args);
+        if (!Enabled || items.Count == 0) return;
+        if (args.Alt && args.KeyCode == Keys.Down) { OpenMenu(); args.Handled = true; args.SuppressKeyPress = true; return; }
+        if (args.KeyCode == Keys.Down) { SelectedIndex = Math.Min(items.Count - 1, selectedIndex + 1); args.Handled = args.SuppressKeyPress = true; }
+        else if (args.KeyCode == Keys.Up) { SelectedIndex = Math.Max(0, selectedIndex - 1); args.Handled = args.SuppressKeyPress = true; }
+        else if (args.KeyCode == Keys.Enter || args.KeyCode == Keys.Space) { OpenMenu(); args.Handled = args.SuppressKeyPress = true; }
+    }
+    protected override void OnMouseDown(MouseEventArgs args)
+    {
+        base.OnMouseDown(args);
+        if (args.Button != MouseButtons.Left || !Enabled) return;
+        Focus();
+        OpenMenu();
+    }
+
+    private void OpenMenu()
+    {
+        if (!Enabled || items.Count == 0) return;
+        if (menu.Visible) { menu.Close(); return; }
+        menu.SuspendLayout();
+        menu.Items.Clear();
+        for (var index = 0; index < items.Count; index++)
+        {
+            var item = new ToolStripMenuItem(items[index])
+            {
+                AutoSize = false,
+                Width = Math.Max(120, Width - 2),
+                Height = 32,
+                Padding = new Padding(12, 0, 12, 0),
+                Margin = Padding.Empty,
+                Font = Font,
+                ForeColor = Color.Gainsboro,
+                Tag = index == selectedIndex,
+                AccessibleName = items[index],
+            };
+            var selected = index;
+            item.Click += delegate { SelectedIndex = selected; };
+            menu.Items.Add(item);
+        }
+        menu.MinimumSize = new Size(Width, 0);
+        menu.ResumeLayout();
+        opened = true;
+        menu.Show(this, new Point(0, Height + 2), ToolStripDropDownDirection.BelowRight);
+        Invalidate();
+    }
+}
+
 internal sealed class BrowserLauncherTile : Panel
 {
     private static readonly string[] ToolKinds = { "msedge", "chrome", "powershell", WslShell.Kind };
     private readonly RoundedCard card;
     private readonly ToolChoiceButton[] choices;
     private readonly TextBox url;
-    private readonly ComboBox distributions;
+    private readonly DarkSelect distributions;
     private readonly PrivacyToggle privacy;
     private readonly Label title, hint, fieldLabel, status, modeHint, distributionLabel;
     private readonly RoundedInput input;
@@ -103,6 +249,7 @@ internal sealed class BrowserLauncherTile : Panel
     private readonly Label loadingText;
     private readonly RoundedCard bookmarkCard;
     private readonly Label bookmarkTitle, bookmarkHint;
+    private readonly Label floeHint;
     private readonly BookmarkTree bookmarks;
     private readonly List<BrowserBookmarkNode> bookmarkRoots = new List<BrowserBookmarkNode>();
     private readonly List<FloeSshSession> sshSessions = new List<FloeSshSession>();
@@ -148,17 +295,17 @@ internal sealed class BrowserLauncherTile : Panel
         url = new TextBox { Text = browserUrl, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 11), AccessibleName = "网页地址" };
         input = new RoundedInput(url) { Dock = DockStyle.None, TabIndex = 5 };
         distributionLabel = Label("WSL 发行版", 10, Color.FromArgb(211, 215, 221));
-        distributions = new ComboBox
+        distributions = new DarkSelect
         {
-            DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(38, 38, 38), ForeColor = Color.Gainsboro,
-            Font = new Font("Segoe UI", 10), AccessibleName = "WSL 发行版", TabIndex = 4, Enabled = false
+            AccessibleName = "WSL 发行版", TabIndex = 4, Enabled = false
         };
         privacy = new PrivacyToggle { Font = new Font("Segoe UI", 10), TabIndex = 6 };
         modeHint = Label("使用浏览器现有的登录状态", 9, Color.FromArgb(143, 150, 159));
         privacy.CheckedChanged += delegate { UpdateModeHint(); };
         open = new RoundedActionButton { Text = "打开网页  →", CornerRadius = 7, FillColor = Color.FromArgb(101, 177, 232), HoverColor = Color.FromArgb(129, 195, 241), DisabledColor = Color.FromArgb(57, 65, 73), TextColor = Color.FromArgb(13, 23, 30), Font = new Font("Segoe UI", 10), TabStop = true, TabIndex = 5, AccessibleName = "打开所选工具" };
         status = Label("", 9, Color.FromArgb(244, 154, 145));
+        floeHint = Label("Floe 会话自动读取本机 Floe 配置，无需启动 Floe。\n来源：%LOCALAPPDATA%\\Floe\\sessions.json", 9, Color.FromArgb(143, 150, 159));
+        floeHint.TextAlign = ContentAlignment.TopLeft; floeHint.AccessibleName = "Floe 会话来源说明";
         open.TabIndex = 7;
         loader = new LoadingIndicator { Visible = false };
         loadingText = Label("正在恢复工作区…", 10, Color.FromArgb(185, 191, 198), ContentAlignment.MiddleLeft);
@@ -168,7 +315,7 @@ internal sealed class BrowserLauncherTile : Panel
         bookmarks = new BookmarkTree { TabIndex = 0 };
         bookmarks.ItemActivated += BookmarkActivated;
         bookmarkCard.Controls.Add(bookmarkTitle); bookmarkCard.Controls.Add(bookmarkHint); bookmarkCard.Controls.Add(bookmarks);
-        card.Controls.AddRange(new Control[] { title, hint, distributionLabel, distributions, fieldLabel, input, privacy, modeHint, open, status, loader, loadingText, bookmarkCard }); Controls.Add(card);
+        card.Controls.AddRange(new Control[] { title, hint, distributionLabel, distributions, fieldLabel, input, privacy, modeHint, open, status, floeHint, loader, loadingText, bookmarkCard }); Controls.Add(card);
         Resize += delegate { LayoutCard(); };
         open.Click += delegate { SubmitValue(); };
         url.KeyDown += delegate(object sender, KeyEventArgs e)
@@ -194,7 +341,7 @@ internal sealed class BrowserLauncherTile : Panel
             card.Size = new Size(Math.Min(360, Math.Max(220, ClientSize.Width - 32)), 104);
             card.Location = new Point(Math.Max(0, (ClientSize.Width - card.Width) / 2), Math.Max(16, (ClientSize.Height - card.Height) / 2));
             title.Visible = false; hint.Visible = false; fieldLabel.Visible = false; input.Visible = false; privacy.Visible = false; modeHint.Visible = false; open.Visible = false; status.Visible = false;
-            distributionLabel.Visible = distributions.Visible = false;
+            distributionLabel.Visible = distributions.Visible = floeHint.Visible = false;
             bookmarkCard.Visible = false;
             foreach (var choice in choices) choice.Visible = false;
             loadingText.Visible = loader.Visible = true; loadingText.SetBounds(30, 0, card.Width - 60, card.Height); loader.SetBounds(4, (card.Height - 24) / 2, 24, 24);
@@ -206,6 +353,7 @@ internal sealed class BrowserLauncherTile : Panel
         privacy.Visible = !IsTerminal;
         modeHint.Visible = !IsTerminal || wsl;
         distributionLabel.Visible = distributions.Visible = wsl;
+        floeHint.Visible = kind == "powershell";
         loadingText.Visible = loader.Visible = false;
         int available = Math.Max(196, ClientSize.Width - 32);
         const int bookmarkWidth = 196, bookmarkGap = 12;
@@ -240,6 +388,11 @@ internal sealed class BrowserLauncherTile : Panel
         open.SetBounds(formLeft + inset, choiceBottom + 180, inner, 40); status.SetBounds(formLeft + inset, choiceBottom + 226, inner, status.Text.Length > 0 ? 44 : 0);
         if (wsl) { open.Top += 22; status.Top += 22; card.Height += 22; }
         if (status.Text.Length > 0) card.Height += 56;
+        if (floeHint.Visible)
+        {
+            floeHint.SetBounds(formLeft + inset, choiceBottom + (status.Text.Length > 0 ? 276 : 230), inner, 38);
+            card.Height = Math.Max(card.Height, choiceBottom + (status.Text.Length > 0 ? 324 : 280));
+        }
         bookmarkCard.Visible = withBookmarks;
         if (withBookmarks)
         {
@@ -300,7 +453,7 @@ internal sealed class BrowserLauncherTile : Panel
         var version = ++sshLoadVersion;
         sshSessions.Clear();
         sshTask = null;
-        bookmarkTitle.Text = "SSH 会话";
+        bookmarkTitle.Text = "Floe 会话";
         bookmarks.AccessibleName = bookmarkTitle.Text;
         var cached = FloeSshSessions.TryGetCached(FloeDataDirectory);
         if (cached != null)
@@ -342,7 +495,7 @@ internal sealed class BrowserLauncherTile : Panel
         bookmarks.SetRoots(FloeSshSessions.BuildTree(sshSessions));
         if (result != null && !String.IsNullOrEmpty(result.Error)) bookmarkHint.Text = "无法读取 Floe 会话配置";
         else if (result == null || !result.ConfigFound) bookmarkHint.Text = "未找到 Floe 会话配置";
-        else bookmarkHint.Text = sshSessions.Count == 0 ? "未找到 SSH 会话" : sshSessions.Count + " 个 SSH 会话";
+        else bookmarkHint.Text = sshSessions.Count == 0 ? "未找到 Floe 会话" : sshSessions.Count + " 个 Floe 会话";
     }
     private void BookmarkActivated(BrowserBookmarkNode node)
     {
