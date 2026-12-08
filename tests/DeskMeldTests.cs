@@ -1238,6 +1238,11 @@ Write-Output 'DESKMELD_COPY_TEST'
             ClickTabMenu(tabStrip, 2, "启动时打开");
             var savedTabs = (ToolStripMenuItem)((ContextMenuStrip)menuField.GetValue(form)).Items.Cast<ToolStripItem>().Single(item => item.Text == "已收藏标签页");
             Check(savedTabs.DropDownItems.Count == 2 && savedTabs.DropDownItems[0].Text == "Favorite only", "Only favorites appear in the dropdown");
+            var history = (ToolStripMenuItem)((ContextMenuStrip)menuField.GetValue(form)).Items.Cast<ToolStripItem>().Single(item => item.Text == "历史访问记录");
+            Check(history.Enabled && history.DropDownItems.Cast<ToolStripItem>().Any(item => item.Text == "GitHub"),
+                "Visited pages appear under the history submenu");
+            Check(!((ContextMenuStrip)menuField.GetValue(form)).Items.Cast<ToolStripItem>().Any(item => item.Text == "GitHub"),
+                "History items are not flattened into the top-level menu");
             var about = ((ContextMenuStrip)menuField.GetValue(form)).Items.Cast<ToolStripItem>().Single(item => item.Text == "关于 DeskMeld");
             using (var closeAbout = new System.Windows.Forms.Timer { Interval = 120 })
             {

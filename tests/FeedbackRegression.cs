@@ -73,7 +73,11 @@ internal static class FeedbackRegression
             launcher.SetStartupLoading("正在恢复测试工作区…");
             Check(Field<ToolChoiceButton[]>(launcher, "choices").All(choice => !choice.Visible), "Startup recovery hides the new-pane choices");
             Check(Field<LoadingIndicator>(launcher, "loader").Visible, "Startup recovery displays a loading indicator");
+            var startupCard = Field<RoundedCard>(launcher, "card");
+            Check(startupCard.BackColor == launcher.BackColor && startupCard.BorderColor == launcher.BackColor,
+                "Startup recovery placeholder has no card border or background");
             launcher.SetError("测试完成");
+            Check(startupCard.BackColor != launcher.BackColor, "Normal launcher restores the card background");
             launcher.SetBrowser("powershell"); Check(launcher.BrowserKind == "powershell", "Terminal tool selection"); Capture(form, "new-terminal-refined.png");
             launcher.SetBrowser("chrome"); launcher.SetPrivateMode(true); Check(launcher.PrivateMode, "Privacy toggle");
             launcher.Size = new Size(300, 620); launcher.PerformLayout();

@@ -354,6 +354,7 @@ internal sealed class BrowserLauncherTile : Panel
         AutoScroll = false; AutoScrollMinSize = Size.Empty;
         if (startupLoading)
         {
+            card.BackColor = BackColor; card.BorderColor = BackColor;
             card.Size = new Size(Math.Min(360, Math.Max(220, ClientSize.Width - 32)), 104);
             card.Location = new Point(Math.Max(0, (ClientSize.Width - card.Width) / 2), Math.Max(16, (ClientSize.Height - card.Height) / 2));
             title.Visible = false; hint.Visible = false; fieldLabel.Visible = false; input.Visible = false; privacy.Visible = false; modeHint.Visible = false; open.Visible = false; status.Visible = false;
@@ -363,6 +364,7 @@ internal sealed class BrowserLauncherTile : Panel
             loadingText.Visible = loader.Visible = true; loadingText.SetBounds(30, 0, card.Width - 60, card.Height); loader.SetBounds(4, (card.Height - 24) / 2, 24, 24);
             AutoScroll = false; AutoScrollMinSize = Size.Empty; return;
         }
+        card.BackColor = Color.FromArgb(24, 24, 24); card.BorderColor = Color.FromArgb(48, 48, 48);
         title.Visible = hint.Visible = fieldLabel.Visible = input.Visible = open.Visible = true; status.Visible = status.Text.Length > 0;
         foreach (var choice in choices) choice.Visible = true;
         var wsl = kind == WslShell.Kind;

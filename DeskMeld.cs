@@ -1995,6 +1995,9 @@ internal sealed class MainForm : Form
         var savedTabs = new ToolStripMenuItem("已收藏标签页");
         foreach (var bookmark in workspaceFavorites.Where(item => item.IsFavorite)) { var item = bookmark; savedTabs.DropDownItems.Add(item.Name, null, delegate { OpenWorkspaceFavorite(item); }); }
         savedTabs.Enabled = savedTabs.DropDownItems.Count > 0; favorites.Items.Add(savedTabs);
+        var history = new ToolStripMenuItem("历史访问记录");
+        foreach (var favorite in favoriteItems) { var item = favorite; history.DropDownItems.Add(item.Name, null, delegate { OpenFavorite(item); }); }
+        history.Enabled = history.DropDownItems.Count > 0; favorites.Items.Add(history);
         favorites.Items.Add(new ToolStripSeparator());
         var autoOpen = new ToolStripMenuItem("恢复标记为启动时打开的标签页") { CheckOnClick = true, Checked = autoOpenWorkspaceFavorites, AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
         autoOpen.Click += delegate { autoOpenWorkspaceFavorites = autoOpen.Checked; SaveShortcutSettings(); };
@@ -2002,8 +2005,6 @@ internal sealed class MainForm : Form
         favorites.Items.Add(new ToolStripSeparator());
         var commandPalette = MakeTabMenuItem("命令面板", "\uE945", delegate { ShowCommandPalette(); }); commandPalette.ShortcutKeys = PaletteShortcut; commandPalette.ShowShortcutKeys = true; favorites.Items.Add(commandPalette);
         favorites.Items.Add(MakeTabMenuItem("关于 DeskMeld", null, delegate { ShowAbout(); }));
-        favorites.Items.Add(new ToolStripSeparator());
-        foreach (var favorite in favoriteItems) { var item = favorite; favorites.Items.Add(item.Name, null, delegate { OpenFavorite(item); }); }
     }
 
     private void ShowAbout()
