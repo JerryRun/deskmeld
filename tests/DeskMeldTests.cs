@@ -522,11 +522,13 @@ internal static class DeskMeldTests
             while (!hint.Text.Contains("个 Floe 会话") && watch.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(20); }
             Check(title.Text == "Floe 会话", "PowerShell launcher shows the Floe session panel");
             Check(hint.Text == "2 个 Floe 会话", "PowerShell launcher lists both saved Floe sessions");
-            var card = (Control)typeof(BrowserLauncherTile).GetField("bookmarkCard", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
-            Check(card.Visible, "Floe session panel is visible beside the PowerShell fields");
-            var floeHint = (Label)typeof(BrowserLauncherTile).GetField("floeHint", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
-            Check(floeHint.Visible && floeHint.Text.Contains("Floe") && floeHint.Text.Contains("sessions.json"),
-                "PowerShell launcher explains where Floe sessions come from");
+            var bookmarkCard = (Control)typeof(BrowserLauncherTile).GetField("bookmarkCard", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            Check(bookmarkCard.Visible, "Floe session panel is visible beside the PowerShell fields");
+            var mainCard = (Control)typeof(BrowserLauncherTile).GetField("card", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            var floeHint = (LinkLabel)typeof(BrowserLauncherTile).GetField("floeHint", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher);
+            Check(floeHint.Visible && floeHint.Parent == launcher && floeHint.Top >= mainCard.Bottom &&
+                floeHint.Text.Contains("github.com/JerryRun/floe"),
+                "PowerShell launcher links to the Floe GitHub repository below the creation card");
             form.Close();
         }
     }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Threading.Tasks;
@@ -249,7 +250,7 @@ internal sealed class BrowserLauncherTile : Panel
     private readonly Label loadingText;
     private readonly RoundedCard bookmarkCard;
     private readonly Label bookmarkTitle, bookmarkHint;
-    private readonly Label floeHint;
+    private readonly LinkLabel floeHint;
     private readonly BookmarkTree bookmarks;
     private readonly List<BrowserBookmarkNode> bookmarkRoots = new List<BrowserBookmarkNode>();
     private readonly List<FloeSshSession> sshSessions = new List<FloeSshSession>();
@@ -304,8 +305,22 @@ internal sealed class BrowserLauncherTile : Panel
         privacy.CheckedChanged += delegate { UpdateModeHint(); };
         open = new RoundedActionButton { Text = "打开网页  →", CornerRadius = 7, FillColor = Color.FromArgb(101, 177, 232), HoverColor = Color.FromArgb(129, 195, 241), DisabledColor = Color.FromArgb(57, 65, 73), TextColor = Color.FromArgb(13, 23, 30), Font = new Font("Segoe UI", 10), TabStop = true, TabIndex = 5, AccessibleName = "打开所选工具" };
         status = Label("", 9, Color.FromArgb(244, 154, 145));
-        floeHint = Label("Floe 会话自动读取本机 Floe 配置，无需启动 Floe。\n来源：%LOCALAPPDATA%\\Floe\\sessions.json", 9, Color.FromArgb(143, 150, 159));
-        floeHint.TextAlign = ContentAlignment.TopLeft; floeHint.AccessibleName = "Floe 会话来源说明";
+        const string floeRepository = "https://github.com/JerryRun/floe";
+        floeHint = new LinkLabel
+        {
+            Text = "Floe 软件来源：" + floeRepository,
+            AutoSize = false, AutoEllipsis = true, Font = new Font("Segoe UI", 9),
+            BackColor = Color.Transparent, ForeColor = Color.FromArgb(143, 150, 159), TextAlign = ContentAlignment.MiddleCenter,
+            LinkColor = Color.FromArgb(125, 195, 240), ActiveLinkColor = Color.White,
+            VisitedLinkColor = Color.FromArgb(125, 195, 240), LinkBehavior = LinkBehavior.HoverUnderline,
+            AccessibleName = "Floe 软件来源（GitHub）", TabStop = true,
+        };
+        floeHint.LinkArea = new LinkArea("Floe 软件来源：".Length, floeRepository.Length);
+        floeHint.LinkClicked += delegate
+        {
+            try { using (Process.Start(new ProcessStartInfo(floeRepository) { UseShellExecute = true })) { } }
+            catch (Exception error) { MessageBox.Show(this, "无法打开 Floe GitHub 仓库：" + error.Message, "DeskMeld", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        };
         open.TabIndex = 7;
         loader = new LoadingIndicator { Visible = false };
         loadingText = Label("正在恢复工作区…", 10, Color.FromArgb(185, 191, 198), ContentAlignment.MiddleLeft);
@@ -315,7 +330,7 @@ internal sealed class BrowserLauncherTile : Panel
         bookmarks = new BookmarkTree { TabIndex = 0 };
         bookmarks.ItemActivated += BookmarkActivated;
         bookmarkCard.Controls.Add(bookmarkTitle); bookmarkCard.Controls.Add(bookmarkHint); bookmarkCard.Controls.Add(bookmarks);
-        card.Controls.AddRange(new Control[] { title, hint, distributionLabel, distributions, fieldLabel, input, privacy, modeHint, open, status, floeHint, loader, loadingText, bookmarkCard }); Controls.Add(card);
+        card.Controls.AddRange(new Control[] { title, hint, distributionLabel, distributions, fieldLabel, input, privacy, modeHint, open, status, loader, loadingText, bookmarkCard }); Controls.Add(card); Controls.Add(floeHint);
         Resize += delegate { LayoutCard(); };
         open.Click += delegate { SubmitValue(); };
         url.KeyDown += delegate(object sender, KeyEventArgs e)
@@ -388,11 +403,6 @@ internal sealed class BrowserLauncherTile : Panel
         open.SetBounds(formLeft + inset, choiceBottom + 180, inner, 40); status.SetBounds(formLeft + inset, choiceBottom + 226, inner, status.Text.Length > 0 ? 44 : 0);
         if (wsl) { open.Top += 22; status.Top += 22; card.Height += 22; }
         if (status.Text.Length > 0) card.Height += 56;
-        if (floeHint.Visible)
-        {
-            floeHint.SetBounds(formLeft + inset, choiceBottom + (status.Text.Length > 0 ? 276 : 230), inner, 38);
-            card.Height = Math.Max(card.Height, choiceBottom + (status.Text.Length > 0 ? 324 : 280));
-        }
         bookmarkCard.Visible = withBookmarks;
         if (withBookmarks)
         {
@@ -401,9 +411,16 @@ internal sealed class BrowserLauncherTile : Panel
             bookmarkHint.SetBounds(16, 36, bookmarkWidth - 32, 20);
             bookmarks.SetBounds(8, 62, bookmarkWidth - 16, Math.Max(40, bookmarkCard.Height - 74));
         }
-        bool overflow = card.Height + 32 > ClientSize.Height || card.Width + 32 > ClientSize.Width;
+        if (floeHint.Visible)
+        {
+            var footerWidth = Math.Min(card.Width, available);
+            var footerLeft = Math.Max(0, (ClientSize.Width - footerWidth) / 2);
+            floeHint.SetBounds(footerLeft, card.Bottom + 10, footerWidth, 24);
+        }
+        var contentBottom = floeHint.Visible ? floeHint.Bottom : card.Bottom;
+        bool overflow = contentBottom + 16 > ClientSize.Height || card.Width + 32 > ClientSize.Width;
         AutoScroll = overflow;
-        if (overflow) AutoScrollMinSize = new Size(card.Width + 32, card.Height + 32);
+        if (overflow) AutoScrollMinSize = new Size(Math.Max(card.Width + 32, floeHint.Visible ? floeHint.Right + 16 : 0), contentBottom + 32);
         }
         finally { ResumeLayout(true); layingOut = false; }
     }
