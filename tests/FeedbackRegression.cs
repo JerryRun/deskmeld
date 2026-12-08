@@ -67,6 +67,9 @@ internal static class FeedbackRegression
             var initialHolder = initialStrip.Controls.Cast<Control>().Single(control => control.Tag == workspaces[0]);
             Check(Math.Abs(initialActions.Left - initialHolder.Right - initialHolder.Margin.Right) <= 2, "Workspace actions follow the last tab while there is spare room");
             var launcher = workspaces[0].Launchers[0]; Capture(form, "new-pane-refined.png");
+            var urlField = Field<TextBox>(launcher, "url"); urlField.SelectAll(); launcher.FocusBrowser(); Pump(50);
+            Check(urlField.SelectionLength == 0 && urlField.SelectionStart == urlField.TextLength,
+                "New pane address focus keeps the caret without selecting all text");
             launcher.SetStartupLoading("正在恢复测试工作区…");
             Check(Field<ToolChoiceButton[]>(launcher, "choices").All(choice => !choice.Visible), "Startup recovery hides the new-pane choices");
             Check(Field<LoadingIndicator>(launcher, "loader").Visible, "Startup recovery displays a loading indicator");

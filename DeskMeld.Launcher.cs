@@ -294,6 +294,7 @@ internal sealed class BrowserLauncherTile : Panel
         }
         fieldLabel = Label("网页地址", 10, Color.FromArgb(211, 215, 221));
         url = new TextBox { Text = browserUrl, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 11), AccessibleName = "网页地址" };
+        url.GotFocus += delegate { ClearAddressSelection(); };
         input = new RoundedInput(url) { Dock = DockStyle.None, TabIndex = 5 };
         distributionLabel = Label("WSL 发行版", 10, Color.FromArgb(211, 215, 221));
         distributions = new DarkSelect
@@ -604,9 +605,14 @@ internal sealed class BrowserLauncherTile : Panel
         Busy = true; startupLoading = true; loadingText.Text = message; LayoutCard();
     }
     public void SetBusy(string message) { Busy = true; SetEnabled(false); if (startupLoading) loadingText.Text = message; else { status.ForeColor = Color.Silver; status.Text = message; } LayoutCard(); }
-    public void SetError(string message) { Busy = false; startupLoading = false; SetEnabled(true); status.ForeColor = Color.FromArgb(244, 154, 145); status.Text = message; status.Visible = true; LayoutCard(); url.Focus(); }
+    public void SetError(string message) { Busy = false; startupLoading = false; SetEnabled(true); status.ForeColor = Color.FromArgb(244, 154, 145); status.Text = message; status.Visible = true; LayoutCard(); FocusAddress(); }
     private void SetEnabled(bool value) { url.Enabled = privacy.Enabled = value; foreach (var choice in choices) choice.Enabled = value; UpdateLaunchAvailability(); }
-    public void FocusBrowser() { url.Focus(); }
+    public void FocusBrowser() { FocusAddress(); }
+    private void FocusAddress() { url.Focus(); ClearAddressSelection(); }
+    private void ClearAddressSelection()
+    {
+        if (url.TextLength > 0 && url.SelectionLength == url.TextLength) url.Select(url.TextLength, 0);
+    }
     public void SetUrl(string value) { url.Text = value; }
     public void SetBrowser(string value) { SelectTool(value); }
     public void SetPrivateMode(bool value) { privacy.Checked = value; }
