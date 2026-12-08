@@ -1089,7 +1089,7 @@ internal sealed class MainForm : Form
         workspaceCommands = new[] { broadcastCommand, splitRightCommand, splitDownCommand, powerShellCommand };
         Text = "DeskMeld"; Width = 1280; Height = 820; MinimumSize = new Size(760, 520); StartPosition = FormStartPosition.CenterScreen; FormBorderStyle = FormBorderStyle.None; BackColor = Color.FromArgb(32, 32, 32); ForeColor = Color.White; Font = new Font("Segoe UI", 9); WindowState = FormWindowState.Maximized;
         appIcon = LoadAppIcon(); if (appIcon != null) Icon = appIcon;
-        LoadSettings(); LoadFavorites(); LoadWorkspaceFavorites(); favorites.Renderer = new TabMenuRenderer(); favorites.Font = Font; favorites.Padding = new Padding(0, 4, 0, 4); TrackMenu(favorites); BuildUi();
+        LoadSettings(); LoadFavorites(); LoadWorkspaceFavorites(); favorites.Renderer = new TabMenuRenderer(); favorites.Font = Font; favorites.Padding = new Padding(0, 6, 0, 6); TrackMenu(favorites); BuildUi();
         var startupWorkspaces = workspaceFavorites.Where(item => item.OpenOnStartup).ToArray();
         if (!startingForTerminal && autoOpenWorkspaceFavorites && startupWorkspaces.Length > 0)
         {
@@ -1290,8 +1290,8 @@ internal sealed class MainForm : Form
             button.FlatAppearance.BorderSize = 0; button.FlatAppearance.MouseOverBackColor = Color.FromArgb(52, 52, 52); button.FlatAppearance.MouseDownBackColor = Color.FromArgb(64, 64, 64);
             button.Click += delegate { SelectWorkspace(item); }; tooltips.SetToolTip(button, WorkspaceTabTooltip(item));
             var close = MakeTabButton("\uE8BB", item == selectedWorkspace); SetIcon(close, 10); close.Dock = DockStyle.Right; close.Width = 24; close.Click += delegate { CloseWorkspace(item); }; tooltips.SetToolTip(close, "关闭标签页"); close.AccessibleName = "关闭标签页";
-            var menu = new ContextMenuStrip { Renderer = new TabMenuRenderer(), Font = Font, Padding = new Padding(0, 4, 0, 4), ImageScalingSize = new Size(16, 16) };
-            var paneInfo = new ToolStripMenuItem("当前窗格") { Enabled = false }; menu.Items.Add(paneInfo);
+            var menu = new ContextMenuStrip { Renderer = new TabMenuRenderer(), Font = Font, Padding = new Padding(0, 6, 0, 6), ImageScalingSize = new Size(16, 16) };
+            var paneInfo = new ToolStripMenuItem("当前窗格") { Enabled = false, AutoSize = true, Padding = new Padding(0, 10, 0, 10) }; menu.Items.Add(paneInfo);
             menu.Items.Add(MakeTabMenuItem("重命名", "\uE8AC", delegate { RenameWorkspace(item); }));
             var saveFavorite = MakeTabMenuItem("收藏标签页", "\uE734", delegate { SetWorkspaceFavorite(item, true); });
             var removeFavorite = MakeTabMenuItem("取消收藏", null, delegate { SetWorkspaceFavorite(item, false); });
@@ -1305,9 +1305,9 @@ internal sealed class MainForm : Form
             menu.Items.Add(removeFavorite);
             menu.Items.Add(openOnStartup);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("左右拆分当前窗格", null, delegate { SelectWorkspace(item); AddLauncher(null); });
-            menu.Items.Add("上下拆分当前窗格", null, delegate { SelectWorkspace(item); AddLauncher(null, PaneSplitDirection.TopBottom); });
-            menu.Items.Add("打开 PowerShell", null, delegate { SelectWorkspace(item); AddPowerShell(); });
+            menu.Items.Add(MakeTabMenuItem("左右拆分当前窗格", null, delegate { SelectWorkspace(item); AddLauncher(null); }));
+            menu.Items.Add(MakeTabMenuItem("上下拆分当前窗格", null, delegate { SelectWorkspace(item); AddLauncher(null, PaneSplitDirection.TopBottom); }));
+            menu.Items.Add(MakeTabMenuItem("打开 PowerShell", null, delegate { SelectWorkspace(item); AddPowerShell(); }));
             menu.Items.Add(new ToolStripSeparator());
             var closeMenu = MakeTabMenuItem("关闭", null, null);
             closeMenu.DropDown.Renderer = menu.Renderer;
@@ -1344,7 +1344,7 @@ internal sealed class MainForm : Form
     }
     private static ToolStripMenuItem MakeTabMenuItem(string text, string glyph, EventHandler action)
     {
-        var entry = new ToolStripMenuItem(text) { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
+        var entry = new ToolStripMenuItem(text) { AutoSize = true, Padding = new Padding(0, 10, 0, 10) };
         if (action != null) entry.Click += action;
         if (glyph != null)
         {
@@ -1352,6 +1352,12 @@ internal sealed class MainForm : Form
             using (var source = CreateIconBitmap(glyph, 16)) using (var graphics = Graphics.FromImage(icon)) graphics.DrawImageUnscaled(source, 0, 0);
             entry.Image = icon;
         }
+        return entry;
+    }
+    private static ToolStripMenuItem SubMenuItem(string text, EventHandler action)
+    {
+        var entry = new ToolStripMenuItem(text) { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
+        if (action != null) entry.Click += action;
         return entry;
     }
 
@@ -1980,26 +1986,26 @@ internal sealed class MainForm : Form
     {
         if (favorites.IsDisposed || closing) return;
         foreach (ToolStripItem item in favorites.Items.Cast<ToolStripItem>().ToArray()) item.Dispose();
-        var switchWorkspace = new ToolStripMenuItem("切换工作区");
+        var switchWorkspace = new ToolStripMenuItem("切换工作区") { AutoSize = true, Padding = new Padding(0, 10, 0, 10) };
         foreach (var workspace in workspaces)
         {
-            var item = workspace; var entry = new ToolStripMenuItem(item.Text) { Checked = item == selectedWorkspace };
+            var item = workspace; var entry = new ToolStripMenuItem(item.Text) { Checked = item == selectedWorkspace, AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
             entry.Click += delegate { SelectWorkspace(item); }; switchWorkspace.DropDownItems.Add(entry);
         }
         favorites.Items.Add(switchWorkspace);
         favorites.Items.Add(new ToolStripSeparator());
-        favorites.Items.Add("左右拆分当前窗格", null, delegate { AddLauncher(null); });
-        favorites.Items.Add("上下拆分当前窗格", null, delegate { AddLauncher(null, PaneSplitDirection.TopBottom); });
-        favorites.Items.Add("在当前窗格旁打开 PowerShell", null, delegate { AddPowerShell(); });
+        favorites.Items.Add(MakeTabMenuItem("左右拆分当前窗格", null, delegate { AddLauncher(null); }));
+        favorites.Items.Add(MakeTabMenuItem("上下拆分当前窗格", null, delegate { AddLauncher(null, PaneSplitDirection.TopBottom); }));
+        favorites.Items.Add(MakeTabMenuItem("在当前窗格旁打开 PowerShell", null, delegate { AddPowerShell(); }));
         favorites.Items.Add(new ToolStripSeparator());
-        var savedTabs = new ToolStripMenuItem("已收藏标签页");
-        foreach (var bookmark in workspaceFavorites.Where(item => item.IsFavorite)) { var item = bookmark; savedTabs.DropDownItems.Add(item.Name, null, delegate { OpenWorkspaceFavorite(item); }); }
+        var savedTabs = new ToolStripMenuItem("已收藏标签页") { AutoSize = true, Padding = new Padding(0, 10, 0, 10) };
+        foreach (var bookmark in workspaceFavorites.Where(item => item.IsFavorite)) { var item = bookmark; savedTabs.DropDownItems.Add(SubMenuItem(item.Name, delegate { OpenWorkspaceFavorite(item); })); }
         savedTabs.Enabled = savedTabs.DropDownItems.Count > 0; favorites.Items.Add(savedTabs);
-        var history = new ToolStripMenuItem("历史访问记录");
-        foreach (var favorite in favoriteItems) { var item = favorite; history.DropDownItems.Add(item.Name, null, delegate { OpenFavorite(item); }); }
+        var history = new ToolStripMenuItem("历史访问记录") { AutoSize = true, Padding = new Padding(0, 10, 0, 10) };
+        foreach (var favorite in favoriteItems) { var item = favorite; history.DropDownItems.Add(SubMenuItem(item.Name, delegate { OpenFavorite(item); })); }
         history.Enabled = history.DropDownItems.Count > 0; favorites.Items.Add(history);
         favorites.Items.Add(new ToolStripSeparator());
-        var autoOpen = new ToolStripMenuItem("恢复标记为启动时打开的标签页") { CheckOnClick = true, Checked = autoOpenWorkspaceFavorites, AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
+        var autoOpen = new ToolStripMenuItem("恢复标记为启动时打开的标签页") { CheckOnClick = true, Checked = autoOpenWorkspaceFavorites, AutoSize = true, Padding = new Padding(0, 10, 0, 10) };
         autoOpen.Click += delegate { autoOpenWorkspaceFavorites = autoOpen.Checked; SaveShortcutSettings(); };
         favorites.Items.Add(autoOpen);
         favorites.Items.Add(new ToolStripSeparator());
