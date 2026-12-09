@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -19,6 +20,7 @@ internal sealed class TerminalTile : Panel, IMessageFilter
     private readonly TerminalScrollStyle scrollStyle;
     private readonly TerminalNativeLifetime nativeLifetime;
     private readonly IDisposable lifetime;
+    private readonly string startCommand;
     private readonly Label status;
     private readonly HashSet<Keys> heldClipboardKeys = new HashSet<Keys>();
     private bool started;
@@ -26,6 +28,8 @@ internal sealed class TerminalTile : Panel, IMessageFilter
     public string WorkingDirectory { get; private set; }
     public string Kind { get; private set; }
     public string WslDistribution { get; private set; }
+    public string TabTitle { get; set; }
+    public WorkspaceTabIcon TabIconKind { get; set; }
     public string DisplayName { get { return Kind == WslShell.Kind ? (String.IsNullOrEmpty(WslDistribution) ? "WSL" : "WSL · " + WslDistribution) : "PowerShell"; } }
     internal string TerminalFontFace { get; private set; }
     internal int TerminalFontSize { get; private set; }
@@ -39,7 +43,10 @@ internal sealed class TerminalTile : Panel, IMessageFilter
     public TerminalTile(string workingDirectory, string command = null, string kind = "powershell", string wslDistribution = null, IDisposable lifetime = null)
     {
         WorkingDirectory = workingDirectory; Kind = kind; WslDistribution = wslDistribution;
+        TabTitle = kind == WslShell.Kind ? (String.IsNullOrEmpty(wslDistribution) ? "WSL" : wslDistribution) : (Program.IsAdministrator() ? "管理员:PowerShell" : "PowerShell");
+        TabIconKind = kind == WslShell.Kind ? WorkspaceTabIcon.Wsl : (Program.IsAdministrator() ? WorkspaceTabIcon.PowerShellAdmin : WorkspaceTabIcon.PowerShell);
         this.lifetime = lifetime;
+        startCommand = command ?? "\"" + TerminalLaunch.DefaultShell + "\" -NoLogo";
         BackColor = Color.FromArgb(12, 12, 12);
         AccessibleName = DisplayName + " 终端";
         session = new TerminalSession();
@@ -53,30 +60,33 @@ internal sealed class TerminalTile : Panel, IMessageFilter
         host = new ElementHost { Dock = DockStyle.Fill, BackColor = BackColor, Child = terminal, TabStop = true };
         status = new Label { Dock = DockStyle.Bottom, Height = 26, ForeColor = Color.Silver, BackColor = BackColor, Visible = false, AutoEllipsis = true };
         Controls.Add(host); Controls.Add(status);
+        ProcessMemoryPressure.RegisterPanel();
         session.TermReady += SessionReady;
         connection.AttentionRequested += delegate(TerminalNotification notification)
         {
             var handler = Attention;
             if (handler != null && !closing) handler(notification);
         };
-        terminal.Loaded += delegate
+        terminal.Loaded += TerminalLoaded;
+    }
+
+    private void TerminalLoaded(object sender, System.Windows.RoutedEventArgs args)
+    {
+        if (started || closing) return;
+        started = true;
+        terminal.Connection = connection;
+        ApplyTerminalTheme();
+        var columns = Math.Max(2, terminal.Columns); var rows = Math.Max(2, terminal.Rows);
+        SessionTask = Task.Run(() =>
         {
-            if (started || closing) return;
-            started = true;
-            terminal.Connection = connection;
-            ApplyTerminalTheme();
-            var columns = Math.Max(2, terminal.Columns); var rows = Math.Max(2, terminal.Rows);
-            SessionTask = Task.Run(() =>
+            try
             {
-                try
-                {
-                    var windowsDirectory = Kind == WslShell.Kind ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : WorkingDirectory;
-                    session.Start(command ?? "\"" + TerminalLaunch.DefaultShell + "\" -NoLogo", columns, rows, false, windowsDirectory);
-                    ShowStatus(DisplayName + " 会话已结束；关闭此窗格可重新创建终端。");
-                }
-                catch (Exception error) { ShowStatus("终端启动失败：" + error.Message); }
-            });
-        };
+                var windowsDirectory = Kind == WslShell.Kind ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : WorkingDirectory;
+                session.Start(startCommand, columns, rows, false, windowsDirectory);
+                ShowStatus(DisplayName + " 会话已结束；关闭此窗格可重新创建终端。");
+            }
+            catch (Exception error) { ShowStatus("终端启动失败：" + error.Message); }
+        });
     }
     private void ApplyTerminalTheme()
     {
@@ -188,6 +198,7 @@ internal sealed class TerminalTile : Panel, IMessageFilter
         closing = true;
         connection.Disconnect();
         nativeLifetime.Detach();
+        terminal.Loaded -= TerminalLoaded;
         session.TermReady -= SessionReady;
         session.StopExternalTermOnly();
         // Do not set terminal.Connection to null here: its setter resets the native renderer,
@@ -198,8 +209,12 @@ internal sealed class TerminalTile : Panel, IMessageFilter
     {
         if (disposing)
         {
-            Shutdown(); scrollStyle.Dispose();
+            Shutdown();
+            scrollStyle.Dispose();
+            try { if (host != null && !host.IsDisposed) host.Child = null; }
+            catch (Exception error) { Trace.WriteLine(error); }
             if (lifetime != null) lifetime.Dispose();
+            ProcessMemoryPressure.UnregisterPanel();
         }
         base.Dispose(disposing);
     }

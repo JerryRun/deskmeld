@@ -12,6 +12,20 @@ using Microsoft.Terminal.Wpf;
 
 internal static class FeedbackRegression
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetGuiResources(IntPtr process, uint flags);
+    private static string MemorySnapshot(string label)
+    {
+        using (var process = Process.GetCurrentProcess())
+        {
+            var hidden = process.Handle;
+            var managed = GC.GetTotalMemory(true);
+            return label + ": WS=" + Math.Round(process.WorkingSet64 / 1048576.0, 1) + "MB, Private=" +
+                Math.Round(process.PrivateMemorySize64 / 1048576.0, 1) + "MB, Managed=" +
+                Math.Round(managed / 1048576.0, 1) + "MB, Handles=" + process.HandleCount +
+                ", GDI=" + GetGuiResources(hidden, 0) + ", USER=" + GetGuiResources(hidden, 1);
+        }
+    }
+
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
     private static object Call(object target, string name, params object[] args)
     {
@@ -210,10 +224,14 @@ internal static class FeedbackRegression
     public static void CloseStress(string root)
     {
         typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Public | BindingFlags.Static).SetValue(null, Path.Combine(root, "stress-ui"));
-        var sessions = new List<TerminalTile>();
+        var terminalReferences = new List<WeakReference>();
+        var terminalProcesses = new List<EasyWindowsTerminalControl.Internals.IProcess>();
+        long managedBefore = 0;
         using (var form = new MainForm())
         {
             form.WindowState = FormWindowState.Normal; form.Size = new Size(1000, 650); form.Show(); Pump(100);
+            managedBefore = GC.GetTotalMemory(true);
+            Console.WriteLine(MemorySnapshot("memory before terminal close cycles"));
             var workspaces = Field<List<Workspace>>(form, "workspaces");
             for (int i = 0; i < 24; i++)
             {
@@ -221,7 +239,9 @@ internal static class FeedbackRegression
                 var workspace = workspaces.Last(); var launcher = workspace.Launchers[0];
                 launcher.SetBrowser("powershell"); launcher.SetUrl(root);
                 Call(form, "LauncherSubmitted", launcher, "powershell", root);
-                var terminal = workspace.Panes.OfType<TerminalTile>().Single(); sessions.Add(terminal);
+                var terminal = workspace.Panes.OfType<TerminalTile>().Single();
+                terminalReferences.Add(new WeakReference(terminal));
+                if (terminal.Session.Process != null) terminalProcesses.Add(terminal.Session.Process);
                 if (i % 3 != 0)
                 {
                     Until(() => terminal.Session.TermProcIsStarted, 15000, "Stress terminal starts");
@@ -235,10 +255,19 @@ internal static class FeedbackRegression
                 Check(!workspaces.Contains(workspace), "Closed terminal workspace must be removed");
                 Console.WriteLine("PASS terminal close cycle " + (i + 1));
             }
+            GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); Pump(1000);
+            Console.WriteLine(MemorySnapshot("memory after terminal close cycles"));
             form.Close(); Pump(50);
         }
-        Until(() => sessions.All(t => t.SessionTask == null || t.SessionTask.IsCompleted), 15000, "All closed terminal tasks must finish");
-        Check(sessions.All(t => t.Session.Process == null || t.Session.Process.HasExited), "No closed terminal process is left running");
+        Until(() => terminalProcesses.All(process => process == null || process.HasExited), 15000, "All closed terminal processes must exit");
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); Pump(1000);
+        Console.WriteLine(MemorySnapshot("memory after terminal tasks finish"));
+        var managedAfter = GC.GetTotalMemory(true);
+        var aliveTerminals = terminalReferences.Count(reference => reference.IsAlive);
+        Check(aliveTerminals == 0, "Closed terminal controls are collected, still alive=" + aliveTerminals);
+        Check(managedAfter <= managedBefore + 16L * 1024 * 1024,
+            "Managed memory returns after terminal close cycles, before=" + managedBefore + ", after=" + managedAfter);
+        Check(terminalProcesses.All(process => process == null || process.HasExited), "No closed terminal process is left running");
         Console.WriteLine("PASS 24 close cycles: immediate startup, live output, and inactive workspaces");
     }
 }

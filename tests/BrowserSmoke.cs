@@ -125,6 +125,13 @@ internal static class BrowserSmoke
                     {
                         WaitUntil(() => workspaces.Sum(workspace => workspace.Tiles.Count) == 4, 45000, kind + ": favorites did not finish opening");
                         if (!workspaces[0].Visible || workspaces[1].Visible) throw new Exception(kind + ": startup did not select the first favorite");
+                        Pump(500);
+                        if (!workspaces[0].Text.StartsWith("DeskMeld test " + routes[0]) ||
+                            !workspaces[1].Text.StartsWith("DeskMeld test " + routes[3]))
+                            throw new Exception(kind + ": browser tabs did not adopt page titles: " + workspaces[0].Text + " | " + workspaces[1].Text);
+                        var expectedIcon = kind == "chrome" ? WorkspaceTabIcon.Chrome : WorkspaceTabIcon.Edge;
+                        if (workspaces[0].TabIcon != expectedIcon || workspaces[1].TabIcon != expectedIcon)
+                            throw new Exception(kind + ": browser tabs use the wrong tab icon");
                         var saved = workspaces[0].SaveLayout();
                         if (saved.Ratio != 0.7 || saved.First.Ratio != 0.4 || saved.First.Second.PaneIndex != 1) throw new Exception(kind + ": saved split layout changed");
                         var tiles = workspaces.SelectMany(workspace => workspace.Panes).Cast<BrowserTile>().ToArray();
@@ -227,29 +234,48 @@ internal static class BrowserSmoke
             Evaluate(cdp, privacy, "document.cookie='deskmeld=private; path=/'; document.cookie");
             if (!Evaluate(cdp, normal, "document.cookie").Contains("deskmeld=normal")) throw new Exception(kind + ": private mode modified normal session");
             var normalWindow = FindWindow("DeskMeld test normal"); var privateWindow = FindWindow("DeskMeld test private");
-            using (var form = new Form { Text = "DeskMeld browser test", Size = new Size(1200, 700), TopMost = true, StartPosition = FormStartPosition.CenterScreen })
+            var runtime = new DeskMeldRuntime();
+            using (var source = new MainForm(runtime, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000))
+            using (var target = new MainForm(runtime, WindowLaunchMode.Secondary, false, (browser, arguments) => { }, 1000))
             {
-                var workspace = new Workspace("Browser verification"); form.Controls.Add(workspace); form.Show();
+                source.WindowState = FormWindowState.Normal; source.Size = new Size(1200, 700); source.TopMost = true;
+                target.WindowState = FormWindowState.Normal; target.Size = new Size(1100, 680); target.TopMost = true;
+                source.Show(); target.Show(); runtime.ActivateWindow(source); Pump(200);
+                var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(source);
+                var targetWorkspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(target);
+                var workspace = workspaces[0];
+                var launcher = workspace.Launchers[0];
                 var a = new BrowserTile(normalWindow, kind, url + "/normal", false);
                 var b = new BrowserTile(privateWindow, kind, url + "/private", true);
-                workspace.Tiles.Add(a); workspace.Tiles.Add(b); workspace.AddPane(a); workspace.AddPane(b, PaneSplitDirection.TopBottom);
+                workspace.ReplacePane(launcher, a); workspace.Launchers.Remove(launcher); launcher.Dispose();
+                workspace.Tiles.Add(a); workspace.AddPane(b, PaneSplitDirection.TopBottom); workspace.Tiles.Add(b);
                 if (!a.MountBrowser() || !b.MountBrowser()) throw new Exception(kind + ": window mounting failed");
                 a.ShowBrowser(); b.ShowBrowser();
-                Pump(700); form.Size = new Size(1000, 760); Pump(500);
+                Pump(700); source.Size = new Size(1000, 760); Pump(500);
                 if (!NativeMethods.IsChild(a.Handle, normalWindow) || !NativeMethods.IsChild(b.Handle, privateWindow)) throw new Exception(kind + ": window embedding failed");
-                form.Activate(); NativeMethods.SetForegroundWindow(form.Handle); Pump(200);
+                source.Activate(); NativeMethods.SetForegroundWindow(source.Handle); Pump(200);
                 Evaluate(cdp, normal, "document.querySelector('textarea').value='DeskMeld 中文输入与复制测试'");
                 var content = Evaluate(cdp, normal, "document.querySelector('textarea').value");
                 if (!content.Contains("中文")) throw new Exception(kind + ": Unicode content did not survive");
+
+                runtime.CompleteWorkspaceDrop(new WorkspaceDropRequest(source, target, workspace, 0));
+                Pump(500);
+                if (!targetWorkspaces.Contains(workspace) || !source.IsDisposed) throw new Exception(kind + ": workspace did not transfer to the second window");
+                if (!a.BrowserMounted || !b.BrowserMounted || !a.Visible || !b.Visible) throw new Exception(kind + ": mounted browsers did not survive the window transfer");
+                if (!NativeMethods.IsChild(a.Handle, normalWindow) || !NativeMethods.IsChild(b.Handle, privateWindow)) throw new Exception(kind + ": browser embedding changed after the window transfer");
+                if (!Evaluate(cdp, normal, "document.querySelector('textarea').value").Contains("中文")) throw new Exception(kind + ": browser page reloaded during the window transfer");
+
+                target.Activate(); NativeMethods.SetForegroundWindow(target.Handle); Pump(250);
                 Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots"));
-                using (var bitmap = new Bitmap(form.Width, form.Height))
+                using (var bitmap = new Bitmap(target.Width, target.Height))
                 {
-                    using (var graphics = Graphics.FromImage(bitmap)) graphics.CopyFromScreen(form.Location, Point.Empty, form.Size);
-                    bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots", kind + "-embedded.png"));
+                    using (var graphics = Graphics.FromImage(bitmap)) graphics.CopyFromScreen(target.Location, Point.Empty, target.Size);
+                    bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots", kind + "-embedded-multiwindow.png"));
                 }
-                a.CloseBrowser(); b.CloseBrowser(); form.Close();
+                a.CloseBrowser(); b.CloseBrowser(); target.Close();
             }
-            Console.WriteLine("PASS " + kind + " normal/private cookie isolation, Unicode content and window embedding");
+            runtime.Dispose();
+            Console.WriteLine("PASS " + kind + " normal/private cookie isolation, Unicode content, embedding and cross-window transfer");
         }
         finally
         {

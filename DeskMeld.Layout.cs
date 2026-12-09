@@ -45,6 +45,8 @@ internal sealed class Workspace : Panel
 {
     public bool NeedsAttention { get; set; }
     public string AttentionMessage { get; set; }
+    public bool TitleLocked { get; set; }
+    public WorkspaceTabIcon TabIcon { get; set; }
 
     private sealed class Node
     {

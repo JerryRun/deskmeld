@@ -45,6 +45,7 @@ internal static class DeskMeldTests
         if (args.Contains("--askpass-probe")) return SshAskPassChannel.Run(args);
         if (IsFakeSshInvocation()) return RunFakeSsh();
         if (args.Contains("--keyboard-probe")) return ReadTerminalKeys();
+        if (args.Contains("--context-smoke")) return ApplicationContextSmoke();
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         NativeMethods.SetDllDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime"));
         root = Path.Combine(Path.GetTempPath(), "DeskMeld-tests-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
@@ -121,9 +122,15 @@ internal static class DeskMeldTests
             Run("Windows PowerShell font preferences", FontPreferences);
             Run("DeskMeld launch request validation", TerminalLaunchArguments);
             Run("ConPTY PowerShell output and resize", Pty);
+            Run("Single-process multiple windows", MultiWindow);
             if (args.Contains("--ui"))
             {
                 Run("Embedded terminal lifecycle", TerminalLifecycle);
+                Run("Terminal cross-window transfer", TerminalCrossWindow);
+                Run("Tab drag between windows", TabDragBetweenWindows);
+                Run("Tab drag outside creates a window", TabDragOutsideCreatesWindow);
+                Run("Maximized window restores for drag", MaximizedWindowRestoresForDrag);
+                Run("Close-pane shortcut cascade", ClosePaneShortcutCascade);
                 Run("Independent favorite and startup options", MainWindow);
                 Run("Editing a command shortcut", CommandShortcut);
             }
@@ -143,6 +150,45 @@ internal static class DeskMeldTests
             try { foreach (var file in Directory.GetFiles(root, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal); Directory.Delete(root, true); } catch { }
         }
     }
+    private static int ApplicationContextSmoke()
+    {
+        Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+        NativeMethods.SetDllDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime"));
+        var directory = Path.Combine(Path.GetTempPath(), "DeskMeld-context-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
+        try
+        {
+            typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+            using (var runtime = new DeskMeldRuntime())
+            using (var context = new DeskMeldApplicationContext(runtime))
+            {
+                var first = new MainForm(runtime, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000);
+                var second = new MainForm(runtime, WindowLaunchMode.Secondary, false, (browser, arguments) => { }, 1000);
+                first.Show(); second.Show();
+                bool survivedFirstClose = false;
+                using (var timer = new System.Windows.Forms.Timer { Interval = 250 })
+                {
+                    timer.Tick += delegate
+                    {
+                        timer.Stop();
+                        var keyHandler = typeof(MainForm).GetMethod("ProcessCmdKey", BindingFlags.Instance | BindingFlags.NonPublic);
+                        keyHandler.Invoke(first, new object[] { new Message(), Keys.Control | Keys.Shift | Keys.W });
+                        Application.DoEvents();
+                        survivedFirstClose = runtime.WindowCount == 1 && !second.IsDisposed;
+                        if (!survivedFirstClose) return;
+                        second.Close();
+                    };
+                    timer.Start();
+                    Application.Run(context);
+                }
+                if (!survivedFirstClose || runtime.WindowCount != 0) return 1;
+            }
+            Console.WriteLine("PASS application context multi-window lifecycle");
+            return 0;
+        }
+        catch (Exception error) { Console.Error.WriteLine(error); return 1; }
+        finally { try { Directory.Delete(directory, true); } catch { } }
+    }
+
     private static void Run(string label, Action test) { test(); Console.WriteLine("PASS " + label); }
     private static void FontPreferences()
     {
@@ -362,6 +408,41 @@ internal static class DeskMeldTests
         Check(output.Contains("中"), "ConPTY output is Unicode");
         Check(session.Process.HasExited, "PowerShell child exits");
     }
+    private static void DragWorkspaceTab(MainForm source, Workspace workspace, Point start, Point finish)
+    {
+        using (var ready = new ManualResetEvent(false))
+        using (var startDrag = new ManualResetEvent(false))
+        {
+            var dragDriver = new Thread(delegate()
+            {
+                NativeMethods.SetCursorPos(start.X, start.Y); Thread.Sleep(100);
+                NativeMethods.mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+                ready.Set();
+                startDrag.WaitOne(2000);
+                Thread.Sleep(250);
+                for (var step = 1; step <= 20; step++)
+                {
+                    NativeMethods.SetCursorPos(start.X + (finish.X - start.X) * step / 20, start.Y + (finish.Y - start.Y) * step / 20);
+                    Thread.Sleep(45);
+                }
+                NativeMethods.mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            });
+            dragDriver.IsBackground = true; dragDriver.Start();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!ready.WaitOne(10) && watch.ElapsedMilliseconds < 2000) Pump(10);
+            startDrag.Set();
+            typeof(MainForm).GetMethod("BeginTabDrag", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(source, new object[] { workspace });
+            while (!dragDriver.Join(10)) Pump(10);
+            Pump(300);
+        }
+    }
+
+    private static void Pump(int milliseconds)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < milliseconds) { Application.DoEvents(); Thread.Sleep(10); }
+    }
+
     private static bool Wait(Task task, int milliseconds)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -388,6 +469,9 @@ internal static class DeskMeldTests
 
                 var workspace = workspaces.Last();
                 var terminal = (TerminalTile)workspace.ActivePane;
+                Check(workspace.Text == request.Title && terminal.TabTitle == request.Title,
+                    "Floe terminal tabs use the requested session title");
+                Check(workspace.TabIcon == WorkspaceTabIcon.Floe, "Floe terminal tabs use the Floe icon");
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 var markerPath = Path.Combine(directory, marker);
                 while (!File.Exists(markerPath) && watch.ElapsedMilliseconds < 15000) { Application.DoEvents(); Thread.Sleep(20); }
@@ -801,6 +885,107 @@ internal static class DeskMeldTests
         form.Dispose();
     }
 
+    private static void TerminalCrossWindow()
+    {
+        var directory = NewRoot("terminal-multi-window");
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+        var runtime = new DeskMeldRuntime();
+        using (var source = new MainForm(runtime, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000))
+        using (var target = new MainForm(runtime, WindowLaunchMode.Secondary, false, (browser, arguments) => { }, 1000))
+        {
+            source.WindowState = FormWindowState.Normal; source.Size = new Size(900, 600);
+            target.WindowState = FormWindowState.Normal; target.Size = new Size(900, 600);
+            source.Show(); target.Show(); runtime.ActivateWindow(source); Application.DoEvents();
+            var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(source);
+            var targetWorkspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(target);
+            var workspace = workspaces[0];
+            var launcher = workspace.Launchers[0];
+            launcher.SetBrowser("powershell"); launcher.SetUrl(root);
+            typeof(MainForm).GetMethod("LauncherSubmitted", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(source, new object[] { launcher, "powershell", root });
+            var terminal = workspace.Panes.OfType<TerminalTile>().Single();
+            Check(workspace.Text == "PowerShell" || workspace.Text == "管理员:PowerShell", "PowerShell tabs use the PowerShell title");
+            Check(workspace.TabIcon == (Program.IsAdministrator() ? WorkspaceTabIcon.PowerShellAdmin : WorkspaceTabIcon.PowerShell),
+                "PowerShell tabs use the PowerShell icon");
+            var received = new StringBuilder();
+            terminal.Session.TerminalOutput += delegate(object sender, Microsoft.Terminal.Wpf.TerminalOutputEventArgs args) { lock (received) received.Append(args.Data); };
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            while (!terminal.Session.TermProcIsStarted && started.ElapsedMilliseconds < 15000) { Application.DoEvents(); Thread.Sleep(20); }
+            Check(terminal.Session.Process != null && !terminal.Session.Process.HasExited, "Terminal starts before the window transfer");
+            started.Restart();
+            while (started.ElapsedMilliseconds < 2500) { Application.DoEvents(); Thread.Sleep(20); }
+            ((Microsoft.Terminal.Wpf.ITerminalConnection)terminal.Session).WriteInput("Write-Output 'DESKMELD_BEFORE_TRANSFER'\r");
+            started.Restart();
+            while (started.ElapsedMilliseconds < 8000)
+            {
+                lock (received) if (received.ToString().Contains("DESKMELD_BEFORE_TRANSFER")) break;
+                Application.DoEvents(); Thread.Sleep(20);
+            }
+            lock (received) Check(received.ToString().Contains("DESKMELD_BEFORE_TRANSFER"), "Terminal accepts commands before the window transfer");
+
+            runtime.CompleteWorkspaceDrop(new WorkspaceDropRequest(source, target, workspace, 0));
+            Application.DoEvents();
+            Check(targetWorkspaces.Contains(workspace) && source.IsDisposed, "Terminal workspace transfers to the target window");
+            Check(!terminal.Session.Process.HasExited && workspace.Panes.Contains(terminal), "Terminal process and pane survive the window transfer");
+            started.Restart();
+            while (started.ElapsedMilliseconds < 1200) { Application.DoEvents(); Thread.Sleep(20); }
+            ((Microsoft.Terminal.Wpf.ITerminalConnection)terminal.Session).WriteInput("Write-Output 'DESKMELD_AFTER_TRANSFER'\r");
+            started.Restart();
+            while (started.ElapsedMilliseconds < 8000)
+            {
+                lock (received) if (received.ToString().Contains("DESKMELD_AFTER_TRANSFER")) break;
+                Application.DoEvents(); Thread.Sleep(20);
+            }
+            lock (received) Check(received.ToString().Contains("DESKMELD_AFTER_TRANSFER"), "The moved terminal accepts commands in the target window");
+
+            target.Close(); Application.DoEvents();
+            Check(Wait(terminal.SessionTask, 10000), "Closing the target finishes the transferred terminal session");
+            Check(terminal.Session.Process.HasExited, "Closing the target terminates the transferred terminal child");
+        }
+        runtime.Dispose();
+    }
+
+    private static void TabDragBetweenWindows()
+    {
+        var directory = NewRoot("tab-drag-multi-window");
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+        var runtime = new DeskMeldRuntime();
+        using (var source = new MainForm(runtime, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000))
+        using (var target = new MainForm(runtime, WindowLaunchMode.Secondary, false, (browser, arguments) => { }, 1000))
+        {
+            var screen = Screen.PrimaryScreen.WorkingArea;
+            source.WindowState = FormWindowState.Normal; source.Size = new Size(760, 520);
+            target.WindowState = FormWindowState.Normal; target.Size = new Size(760, 520);
+            source.Location = new Point(screen.Left + 20, screen.Top + 20);
+            target.Location = new Point(Math.Min(screen.Right - target.Width - 20, source.Right + 20), screen.Top + 20);
+            source.Show(); target.Show(); runtime.ActivateWindow(source);
+            source.Activate(); NativeMethods.SetForegroundWindow(source.Handle); Pump(300);
+            var sourceWorkspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(source);
+            var targetWorkspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(target);
+            var workspace = sourceWorkspaces[0];
+            var strip = (FlowLayoutPanel)typeof(MainForm).GetField("tabButtons", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(source);
+            var holder = strip.Controls.Cast<Control>().Single(control => control.Tag == workspace);
+            var title = holder.Controls.OfType<Button>().Single(button => button.AccessibleName != "关闭标签页");
+            var start = title.PointToScreen(new Point(Math.Min(60, title.Width / 2), title.Height / 2));
+            var targetStrip = (FlowLayoutPanel)typeof(MainForm).GetField("tabButtons", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(target);
+            var finish = targetStrip.PointToScreen(new Point(24, targetStrip.Height / 2));
+
+            var completed = System.Diagnostics.Stopwatch.StartNew();
+            for (var attempt = 0; attempt < 3 && !targetWorkspaces.Contains(workspace) && !source.IsDisposed; attempt++)
+            {
+                source.Activate(); NativeMethods.SetForegroundWindow(source.Handle); Pump(250);
+                DragWorkspaceTab(source, workspace, start, finish);
+                completed.Restart();
+                while (!targetWorkspaces.Contains(workspace) && completed.ElapsedMilliseconds < 5000) Pump(50);
+            }
+            Check(targetWorkspaces.Contains(workspace) && !sourceWorkspaces.Contains(workspace),
+                "Dragging a tab with the mouse transfers it to the other window");
+            Check(source.IsDisposed && runtime.WindowCount == 1, "Dragging the source window's last tab closes that window");
+            target.Close(); Application.DoEvents();
+        }
+        runtime.Dispose();
+    }
+
     private static void WslTerminal()
     {
         var configuration = NewRoot("wsl-settings");
@@ -831,6 +1016,8 @@ internal static class DeskMeldTests
             launcher.SetUrl("/tmp");
             Invoke(launcher, "SubmitValue");
             CheckWslPane(workspace, distribution, "/tmp");
+            Check(workspace.Text == distribution, "WSL tabs use the selected distribution name");
+            Check(workspace.TabIcon == WorkspaceTabIcon.Wsl, "WSL tabs use the WSL icon");
             Invoke(form, "SaveWorkspaceOptions", workspace, true, true);
             form.Close();
         }
@@ -1208,6 +1395,177 @@ Write-Output 'DESKMELD_COPY_TEST'
         while (watch.ElapsedMilliseconds < 35) { Application.DoEvents(); Thread.Sleep(3); }
     }
     private static object Invoke(object target, string name, params object[] arguments) { return target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic, null, arguments.Select(a => a.GetType()).ToArray(), null).Invoke(target, arguments); }
+    private static void TabDragOutsideCreatesWindow()
+    {
+        var directory = NewRoot("tab-drag-new-window");
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+        var runtime = new DeskMeldRuntime();
+        using (var source = new MainForm(runtime, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000))
+        {
+            var screen = Screen.PrimaryScreen.WorkingArea;
+            source.WindowState = FormWindowState.Normal; source.Size = new Size(760, 520);
+            source.Location = new Point(screen.Left + 20, screen.Top + 20);
+            source.Show(); source.Activate(); NativeMethods.SetForegroundWindow(source.Handle); Pump(300);
+            var sourceWorkspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(source);
+            var workspace = sourceWorkspaces[0];
+            var strip = (FlowLayoutPanel)typeof(MainForm).GetField("tabButtons", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(source);
+            var holder = strip.Controls.Cast<Control>().Single(control => control.Tag == workspace);
+            var title = holder.Controls.OfType<Button>().Single(button => button.AccessibleName != "关闭标签页");
+            var start = title.PointToScreen(new Point(Math.Min(60, title.Width / 2), title.Height / 2));
+            var finish = new Point(screen.Right - 80, screen.Bottom - 80);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            for (var attempt = 0; attempt < 3 && !source.IsDisposed; attempt++)
+            {
+                source.Activate(); NativeMethods.SetForegroundWindow(source.Handle); Pump(250);
+                DragWorkspaceTab(source, workspace, start, finish);
+                watch.Restart();
+                while (runtime.WindowCount == 1 && watch.ElapsedMilliseconds < 5000) Pump(50);
+                if (source.IsDisposed) break;
+            }
+            Pump(300);
+            var created = runtime.Windows.SingleOrDefault();
+            Check(source.IsDisposed && created != null && !created.IsDisposed,
+                "Dropping the source window's last tab on the desktop creates a new window");
+            if (created != null)
+            {
+                var createdWorkspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(created);
+                Check(createdWorkspaces.Count == 1 && createdWorkspaces[0] == workspace, "The dragged workspace becomes the only tab in the new window");
+                created.Close(); Pump(50);
+            }
+        }
+        runtime.Dispose();
+    }
+
+    private static void ClosePaneShortcutCascade()
+    {
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, NewRoot("close-pane-shortcut"));
+        using (var form = new MainForm())
+        {
+            form.Show(); Application.DoEvents();
+            var workspace = (Workspace)Invoke(form, "CurrentWorkspace");
+            workspace.AddPane(new Panel());
+            Check(workspace.Panes.Count == 2, "Close-pane test starts with two panes");
+            var keyHandler = typeof(MainForm).GetMethod("ProcessCmdKey", BindingFlags.Instance | BindingFlags.NonPublic);
+            Check((bool)keyHandler.Invoke(form, new object[] { new Message(), Keys.Control | Keys.Shift | Keys.W }),
+                "Ctrl+Shift+W is handled for closing a pane");
+            Application.DoEvents();
+            Check(workspace.Panes.Count == 1 && !form.IsDisposed, "Ctrl+Shift+W closes one pane and keeps the application open");
+            keyHandler.Invoke(form, new object[] { new Message(), Keys.Control | Keys.Shift | Keys.W });
+            Application.DoEvents();
+            Check(form.IsDisposed, "Closing the final pane eventually closes its empty window");
+        }
+    }
+
+    private static void MaximizedWindowRestoresForDrag()
+    {
+        var directory = NewRoot("maximized-window-drag");
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+        using (var form = new MainForm())
+        {
+            form.Show(); form.WindowState = FormWindowState.Maximized; Pump(250);
+            var point = new Point(Screen.FromControl(form).WorkingArea.Left + Screen.FromControl(form).WorkingArea.Width / 2,
+                Screen.FromControl(form).WorkingArea.Top + 12);
+            typeof(MainForm).GetMethod("PrepareWindowForDrag", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(form, new object[] { point });
+            Application.DoEvents();
+            Check(form.WindowState == FormWindowState.Normal, "Dragging a maximized title bar restores the window first");
+            Check(point.X >= form.Left && point.X <= form.Right && form.Top <= point.Y,
+                "The restored window stays under the pointer for native window dragging");
+            form.Close();
+        }
+    }
+
+    private static void MultiWindow()
+    {
+        var directory = NewRoot("multi-window");
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, directory);
+        var runtime = new DeskMeldRuntime();
+        using (var first = new MainForm(runtime, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000))
+        using (var second = new MainForm(runtime, WindowLaunchMode.Secondary, false, (browser, arguments) => { }, 1000))
+        {
+            first.Show(); second.Show(); Application.DoEvents();
+            var firstWorkspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(first);
+            var secondWorkspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(second);
+            Check(runtime.WindowCount == 2 && runtime.Windows.Contains(first) && runtime.Windows.Contains(second),
+                "Multiple top-level windows share one runtime");
+            Check(firstWorkspaces.Count == 1 && secondWorkspaces.Count == 1,
+                "Each window starts with an independent tab collection");
+            runtime.SaveWindowSession();
+            using (var multiSessionRuntime = new DeskMeldRuntime())
+            {
+                multiSessionRuntime.LoadWindowSession();
+                Check(multiSessionRuntime.RestoredWindowSessions.Count == 2, "Window session persistence records every open window");
+            }
+
+            var keyHandler = typeof(MainForm).GetMethod("ProcessCmdKey", BindingFlags.Instance | BindingFlags.NonPublic);
+            Check((bool)keyHandler.Invoke(second, new object[] { new Message(), Keys.Control | Keys.Shift | Keys.N }),
+                "The new-window shortcut is handled by a window");
+            Application.DoEvents();
+            Check(runtime.WindowCount == 3, "The new-window shortcut creates another top-level window");
+            var extraWindow = runtime.Windows.Last();
+            Check((bool)keyHandler.Invoke(extraWindow, new object[] { new Message(), Keys.Control | Keys.Shift | Keys.W }),
+                "The close-window shortcut is handled by a window");
+            Application.DoEvents();
+            Check(extraWindow.IsDisposed && runtime.WindowCount == 2, "The close-window shortcut closes only the active window");
+
+            var secondMenu = (ContextMenuStrip)typeof(MainForm).GetField("favorites", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(second);
+            Invoke(second, "SetWorkspaceFavorite", secondWorkspaces[0], true);
+            Application.DoEvents();
+            var firstMenu = (ContextMenuStrip)typeof(MainForm).GetField("favorites", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(first);
+            var firstSaved = firstMenu.Items.Cast<ToolStripItem>().OfType<ToolStripMenuItem>().Single(item => item.Text == "已收藏标签页");
+            var secondSaved = secondMenu.Items.Cast<ToolStripItem>().OfType<ToolStripMenuItem>().Single(item => item.Text == "已收藏标签页");
+            Check(firstSaved.DropDownItems.Count == 1 && secondSaved.DropDownItems.Count == 1,
+                "Favorite changes appear in every open window");
+
+            var shortcutCommand = GetWorkspaceCommand(second, "splitRightCommand");
+            Check(Invoke(second, "ApplyCommandShortcut", shortcutCommand, Keys.Control | Keys.Alt | Keys.K) == null,
+                "Save a shared command shortcut from the second window");
+            Check(GetWorkspaceCommand(first, "splitRightCommand").Shortcut == (Keys.Control | Keys.Alt | Keys.K),
+                "Shortcut changes propagate to the first window");
+
+            var workspace = firstWorkspaces[0];
+            var originalPane = workspace.ActivePane;
+            var loadingLauncher = workspace.Launchers[0];
+            loadingLauncher.SetBusy("moving");
+            runtime.CompleteWorkspaceDrop(new WorkspaceDropRequest(first, second, workspace, secondWorkspaces.Count));
+            Application.DoEvents();
+            Check(secondWorkspaces.Contains(workspace) && workspace.Launchers.Contains(loadingLauncher) && loadingLauncher.Busy,
+                "A busy launcher can move to the target window without losing its loading state");
+            loadingLauncher.SetError("moved");
+            Check(!firstWorkspaces.Contains(workspace) && secondWorkspaces.Contains(workspace),
+                "A workspace transfers between top-level windows without rebuilding it");
+            Check(workspace.ActivePane == originalPane && !workspace.IsDisposed,
+                "Workspace panes and active state survive the transfer");
+            Check(first.IsDisposed && runtime.WindowCount == 1 && runtime.ActiveWindow == second,
+                "Closing the empty source window leaves the target window running");
+            runtime.SaveWindowSession();
+            Check(File.Exists(Path.Combine(directory, "window-session.xml")), "Window session file is written");
+            using (var restoredRuntime = new DeskMeldRuntime())
+            {
+                var sessionPath = Path.Combine(directory, "window-session.xml");
+                List<WindowSessionBookmark> direct;
+                using (var stream = File.OpenRead(sessionPath)) direct = (List<WindowSessionBookmark>)new XmlSerializer(typeof(List<WindowSessionBookmark>)).Deserialize(stream);
+                Check(direct.Count == 1 && direct[0].Workspaces.Count == 2, "Window session XML roundtrip preserves windows and tabs");
+                restoredRuntime.LoadWindowSession();
+                Check(restoredRuntime.RestoredWindowSessions.Count == 1 &&
+                    restoredRuntime.RestoredWindowSessions[0].Workspaces.Count >= 1,
+                    "Window bounds and tab sessions load for the next application start, sessions=" + restoredRuntime.RestoredWindowSessions.Count);
+                using (var restoredForm = new MainForm(restoredRuntime, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000, false))
+                {
+                    restoredForm.RestoreWindowSession(restoredRuntime.RestoredWindowSessions[0]);
+                    var restoredWorkspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(restoredForm);
+                    Check(restoredWorkspaces.Count == 2, "Saved window tabs restore into the application window");
+                }
+            }
+            bool allClosed = false;
+            runtime.AllWindowsClosed += delegate { allClosed = true; };
+            second.Close(); Application.DoEvents();
+            Check(allClosed && runtime.WindowCount == 0,
+                "The application exits only after the final window closes");
+        }
+        runtime.Dispose();
+    }
+
     private static void MainWindow()
     {
         var directory = NewRoot("ui");
@@ -1221,8 +1579,24 @@ Write-Output 'DESKMELD_COPY_TEST'
             form.WindowState = FormWindowState.Normal; form.Size = new Size(1100, 700); form.Show(); Application.DoEvents();
             var tabStrip = (FlowLayoutPanel)tabsField.GetValue(form);
             Check(tabStrip.FlowDirection == FlowDirection.LeftToRight, "Old vertical settings have no effect");
+            var firstTabButton = tabStrip.Controls[0].Controls.OfType<WorkspaceTabButton>().First();
+            Check(firstTabButton.IconKind == WorkspaceTabIcon.Edge, "The rendered tab button receives the Edge icon kind");
+            using (var renderedTab = new Bitmap(firstTabButton.Width, firstTabButton.Height))
+            {
+                firstTabButton.DrawToBitmap(renderedTab, new Rectangle(Point.Empty, renderedTab.Size));
+                int colored = 0;
+                for (int y = 4; y < renderedTab.Height - 4; y++)
+                    for (int x = 4; x < Math.Min(30, renderedTab.Width); x++)
+                    {
+                        var pixel = renderedTab.GetPixel(x, y);
+                        if (Math.Max(pixel.R, Math.Max(pixel.G, pixel.B)) - Math.Min(pixel.R, Math.Min(pixel.G, pixel.B)) > 25) colored++;
+                    }
+                Check(colored > 10, "The tab icon is actually painted into the tab button, colored pixels=" + colored);
+            }
             var workspaces = (List<Workspace>)workspacesField.GetValue(form);
+            Check(workspaces[0].TabIcon == WorkspaceTabIcon.Edge, "The default browser launcher uses the browser tab icon");
             Invoke(form, "SetWorkspaceName", workspaces[0], "Favorite only");
+            Check(workspaces[0].TitleLocked, "Manual tab rename disables automatic title updates");
             Application.DoEvents();
             Check(!TabMenuEnabled(tabStrip, 0, "启动时打开"), "Startup is disabled before favoriting");
             ClickTabMenu(tabStrip, 0, "收藏标签页");
@@ -1238,6 +1612,8 @@ Write-Output 'DESKMELD_COPY_TEST'
             ClickTabMenu(tabStrip, 2, "启动时打开");
             var savedTabs = (ToolStripMenuItem)((ContextMenuStrip)menuField.GetValue(form)).Items.Cast<ToolStripItem>().Single(item => item.Text == "已收藏标签页");
             Check(savedTabs.DropDownItems.Count == 2 && savedTabs.DropDownItems[0].Text == "Favorite only", "Only favorites appear in the dropdown");
+            var fallbackMethod = typeof(MainForm).Assembly.GetType("Program").GetMethod("NeedsAdministratorFallback", BindingFlags.Static | BindingFlags.NonPublic);
+            Check(!(bool)fallbackMethod.Invoke(null, new object[] { false }), "A favorite marked open-on-startup disables the administrator PowerShell fallback");
             var history = (ToolStripMenuItem)((ContextMenuStrip)menuField.GetValue(form)).Items.Cast<ToolStripItem>().Single(item => item.Text == "历史访问记录");
             Check(history.Enabled && history.DropDownItems.Cast<ToolStripItem>().Any(item => item.Text == "GitHub"),
                 "Visited pages appear under the history submenu");
@@ -1273,6 +1649,19 @@ Write-Output 'DESKMELD_COPY_TEST'
             var restored = (List<Workspace>)workspacesField.GetValue(restarted);
             Check(restored.Count == 1 && restored[0].Text == "Startup favorite", "Unfavoriting removes automatic startup");
             Check(GetWorkspaceCommand(restarted, "splitRightCommand").Shortcut == (Keys.Control | Keys.Alt | Keys.K), "Reload the edited shortcut after restarting");
+        }
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, NewRoot("admin-powershell-fallback"));
+        using (var fallbackRuntime = new DeskMeldRuntime())
+        using (var fallback = new MainForm(fallbackRuntime, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000, true, true))
+        {
+            var fallbackWorkspaces = (List<Workspace>)workspacesField.GetValue(fallback);
+            Check(fallbackWorkspaces.Count == 1 && fallbackWorkspaces[0].Panes.Count == 1 && fallbackWorkspaces[0].Panes[0] is TerminalTile,
+                "Without startup favorites DeskMeld opens a PowerShell pane instead of the launcher");
+            Check(fallbackWorkspaces[0].Text == "PowerShell" || fallbackWorkspaces[0].Text == "管理员:PowerShell",
+                "The fallback PowerShell tab has the expected title");
+            Check(fallbackWorkspaces[0].TabIcon == (Program.IsAdministrator() ? WorkspaceTabIcon.PowerShellAdmin : WorkspaceTabIcon.PowerShell),
+                "The fallback PowerShell tab uses the PowerShell icon");
+            fallback.Close();
         }
     }
     private static bool TabMenuEnabled(FlowLayoutPanel tabs, int index, string text)
