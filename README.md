@@ -27,9 +27,9 @@ DeskMeld 面向需要同时维护网页后台、项目文档、PowerShell 和 Li
 
 DeskMeld 还与 [Floe](https://github.com/JerryRun/floe) 深度协作：可以直接读取 Floe 中已保存的 SSH 会话，并从 [Floe](https://github.com/JerryRun/floe) 把 PowerShell 或 SSH 终端打开到 DeskMeld 的新标签、右侧窗格或下方窗格。
 
-![DeskMeld 主工作区与新建窗格](docs/screenshots/deskmeld-main.png)
+![DeskMeld 主工作区与 PowerShell 任务标签](docs/screenshots/deskmeld-main.png)
 
-> 网页、终端和分屏可以按任务组织在同一个标签页中；顶部标签栏在窗口变窄时自动收缩并保持可操作。
+> 用标签组织任务，用分屏排列工具；切换标签后可以直接继续输入，运行中的会话不会重启。
 
 ## 为什么使用 DeskMeld？
 
@@ -44,6 +44,8 @@ DeskMeld 还与 [Floe](https://github.com/JerryRun/floe) 深度协作：可以�
 ### 多窗口之间移动整个工作区
 
 按住标签拖到另一个 DeskMeld 窗口的标签栏，即可移动整个标签及其全部窗格。也可以直接拖到桌面空白处创建新窗口。网页不会刷新，PowerShell/WSL 命令也会继续运行。
+
+![DeskMeld 多窗口工作区](docs/screenshots/deskmeld-mw.png)
 
 ### 原生终端与 Agent 通知
 
@@ -63,19 +65,13 @@ DeskMeld 可以直接读取 Floe 的 SSH 会话配置，不需要 Floe 保持运
 
 标签栏会自动调整宽度并保持当前标签可见。切换标签时，网页和终端保留原有状态；当选中的活动窗格是 PowerShell 或 WSL 终端时，键盘焦点会自动进入终端，可以立即开始输入。
 
-![DeskMeld 多标签与窗格工作区](docs/screenshots/deskmeld-tabs.png)
-
 ### PowerShell、WSL 与 Agent 通知
 
 终端支持 PowerShell 与已安装的 WSL 发行版，可以读取 Floe 会话、复制粘贴和终端回滚。Codex CLI 等 Agent 通过标准终端 BEL/OSC 通知请求用户关注时，DeskMeld 会点亮标签消息角标并播放提示音；切换到该标签后角标自动清除。
 
-![DeskMeld PowerShell 终端](docs/screenshots/deskmeld-terminal.png)
-
 ### Edge、Chrome 与网页工作流
 
 网页以无边框方式嵌入窗格，沿用已安装浏览器的登录状态。Edge 和 Chrome 均支持隐私模式，新建窗格时可以读取当前浏览器收藏夹，并快速把收藏网址填入地址栏。
-
-![DeskMeld 中嵌入的 Microsoft Edge 页面](docs/screenshots/deskmeld-browser.png)
 
 截图来自本地测试环境，不包含真实账号、服务器或用户数据。
 
@@ -130,6 +126,8 @@ DeskMeld 可以直接读取 Floe 的 SSH 会话配置，不需要 Floe 保持运
 ## 与 [Floe](https://github.com/JerryRun/floe) 协作
 
 [Floe](https://github.com/JerryRun/floe) 是 Windows 上的多服务器文件工作台；DeskMeld 负责承接其中的终端工作流。
+
+![DeskMeld 新建窗格与 Floe SSH 会话列表](docs/screenshots/deskmeld-floe.png)
 
 | 联动功能 | DeskMeld 行为 |
 | --- | --- |
