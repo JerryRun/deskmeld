@@ -16,4 +16,21 @@
 
 `tools/RestoreTerminal.cs` 固定包版本和 SHA-512，直接从 NuGet 下载并校验，只提取 x64 所需文件。不需要安装 NuGet CLI 或 .NET SDK。构建缓存位于 `.packages`，可离线复用。
 
-Windows Terminal 的嵌入式控件接口仍在演进，因此采用固定版本，并将终端集成隔离在 `DeskMeld.Terminal*.cs` 中。
+Windows Terminal 的嵌入式控件仍在演进，因此采用固定版本，并将终端集成隔离在 `DeskMeld.Terminal*.cs` 中。
+
+## 标签页图标
+
+标签页的浏览器、PowerShell、WSL、Floe 图标、消息铃铛和各类角标取自以下开源图标集，原始 SVG 文件保存在 `tab-icons`，通过 Iconify 接口下载：
+
+| 图标 | 来源 | 许可证 |
+| --- | --- | --- |
+| Edge | [Remix Icon](https://remixicon.com) `edge-new-fill` | Apache 2.0 |
+| Chrome | [SVG Logos](https://github.com/gilbarbara/logos) `chrome` | CC0 1.0 |
+| PowerShell | [Devicon](https://devicon.dev) `powershell` | MIT |
+| WSL（彩色 Linux 企鹅） | [SVG Logos](https://github.com/gilbarbara/logos) `linux-tux` | CC0 1.0 |
+| Floe（终端窗口与 `>_` 提示符，表示历史 SSH 会话） | [Remix Icon](https://remixicon.com) `terminal-box-fill` | Apache 2.0 |
+| 隐私模式网页的挂锁角标 | [Remix Icon](https://remixicon.com) `lock-2-fill` | Apache 2.0 |
+| 管理员 PowerShell 的盾牌角标 | [Remix Icon](https://remixicon.com) `shield-check-fill` | Apache 2.0 |
+| 终端消息铃铛（白色线条） | [Material Design Icons](https://pictogrammers.com/library/mdi/) `bell-outline` | Apache 2.0 |
+
+GDI+ 不能绘制 SVG，因此 `tools/tab-icons.py` 把这些 SVG 的路径转换为贝塞尔曲线数据并生成 `DeskMeld.TabIconPaths.cs`，应用运行时不读取图标文件。为适应深色标签栏，部分形状的填充色做了替换。修改或替换图标后重新运行 `python3 tools/tab-icons.py`；加 `--preview <png>` 可以先预览效果。

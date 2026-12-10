@@ -269,6 +269,7 @@ internal sealed class BrowserLauncherTile : Panel
     public event Action<BrowserLauncherTile, string, string> Submit;
     public event Action<BrowserLauncherTile> Cancel;
     public event Action<BrowserLauncherTile, FloeSshSession> SshSelected;
+    public event Action<BrowserLauncherTile> ModeChanged;
     public bool Busy { get; private set; }
     public bool PrivateMode { get { return privacy.Checked && !IsTerminal; } }
     public bool IsTerminal { get { return kind == "powershell" || kind == WslShell.Kind; } }
@@ -632,7 +633,11 @@ internal sealed class BrowserLauncherTile : Panel
         distributions.Enabled = !Busy && distributions.Items.Count > 0;
         open.Enabled = !Busy && (kind != WslShell.Kind || distributions.SelectedIndex >= 0);
     }
-    private void UpdateModeHint() { modeHint.Text = kind == WslShell.Kind ? "~ 表示发行版的主目录" : privacy.Checked ? "不使用普通会话的登录状态" : "使用浏览器现有的登录状态"; }
+    private void UpdateModeHint()
+    {
+        modeHint.Text = kind == WslShell.Kind ? "~ 表示发行版的主目录" : privacy.Checked ? "不使用普通会话的登录状态" : "使用浏览器现有的登录状态";
+        var changed = ModeChanged; if (changed != null) changed(this);
+    }
     private void SubmitValue() { if (!Busy && open.Enabled && Submit != null) Submit(this, kind, Url); }
     public void SetStartupLoading(string message)
     {

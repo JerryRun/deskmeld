@@ -35,7 +35,7 @@ DeskMeld 还与 [Floe](https://github.com/JerryRun/floe) 深度协作：可以�
 
 ### 一个标签就是一套任务环境
 
-把同一任务需要的网页、终端和 SSH 会话放进一个标签页。标签标题会根据内容自动显示网页标题、PowerShell 类型、[Floe](https://github.com/JerryRun/floe) 会话名称或 WSL 发行版，并显示对应的 Edge、Chrome、PowerShell、管理员 PowerShell、WSL 或 Floe 图标。
+把同一任务需要的网页、终端和 SSH 会话放进一个标签页。标签标题会根据内容自动显示网页标题、PowerShell 类型、[Floe](https://github.com/JerryRun/floe) 会话名称或 WSL 发行版，并显示对应的 Edge、Chrome、PowerShell、管理员 PowerShell、WSL 或 Floe 图标。隐私模式的网页标签会在浏览器图标右下角显示挂锁角标。
 
 ### 可嵌套的窗格布局
 

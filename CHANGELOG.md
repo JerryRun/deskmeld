@@ -1,5 +1,13 @@
 # 更新记录
 
+## 未发布
+
+- 标签页的 Edge、Chrome、PowerShell、管理员 PowerShell、WSL 和 Floe 图标改用开源图标集的原始图形（Remix Icon、SVG Logos、Devicon、Material Design Icons），替换原先手绘的近似图形。图形路径由 `tools/tab-icons.py` 从 `third-party/tab-icons` 中的 SVG 转换生成，运行时不读取图标文件。
+- 隐私模式的 Edge、Chrome 标签在浏览器图标右下角增加挂锁角标，与普通模式区分；在新建窗格中切换隐私开关时角标即时更新。
+- 终端消息角标改为白色铃铛，显示在标签标题前面。
+- 修复 Floe 会话打开后标签图标不会立即更新的问题。
+- WSL 改用彩色企鹅图标，Floe 改用带 `>_` 提示符的终端图标。
+
 ## v0.5.3 - 2026-12-10
 
 - 修复选中 PowerShell 或 WSL 标签后，必须额外点击终端窗格才能输入的问题。标签切换完成后会自动把键盘焦点移入当前终端。

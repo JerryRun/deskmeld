@@ -130,8 +130,9 @@ internal static class BrowserSmoke
                             !workspaces[1].Text.StartsWith("DeskMeld test " + routes[3]))
                             throw new Exception(kind + ": browser tabs did not adopt page titles: " + workspaces[0].Text + " | " + workspaces[1].Text);
                         var expectedIcon = kind == "chrome" ? WorkspaceTabIcon.Chrome : WorkspaceTabIcon.Edge;
-                        if (workspaces[0].TabIcon != expectedIcon || workspaces[1].TabIcon != expectedIcon)
-                            throw new Exception(kind + ": browser tabs use the wrong tab icon");
+                        var expectedPrivateIcon = kind == "chrome" ? WorkspaceTabIcon.ChromePrivate : WorkspaceTabIcon.EdgePrivate;
+                        if (workspaces[0].TabIcon != expectedIcon || workspaces[1].TabIcon != expectedPrivateIcon)
+                            throw new Exception(kind + ": browser tabs use the wrong tab icon for normal or private mode");
                         var saved = workspaces[0].SaveLayout();
                         if (saved.Ratio != 0.7 || saved.First.Ratio != 0.4 || saved.First.Second.PaneIndex != 1) throw new Exception(kind + ": saved split layout changed");
                         var tiles = workspaces.SelectMany(workspace => workspace.Panes).Cast<BrowserTile>().ToArray();

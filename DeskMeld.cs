@@ -945,24 +945,19 @@ internal sealed class WorkspaceTabButton : Button
             textBounds.X += 21;
             textBounds.Width = Math.Max(0, textBounds.Width - 21);
         }
-        if (ShowAttention) textBounds.Width = Math.Max(0, textBounds.Width - 20);
+        // The message bell sits in front of the title, like the terminal/type icon.
+        if (ShowAttention && bounds.Width >= 24)
+        {
+            // A little breathing room between the tab type icon and the bell.
+            var bell = new Rectangle(textBounds.Left + 4, textBounds.Top + Math.Max(0, (textBounds.Height - 12) / 2), 12, 12);
+            WorkspaceTabIconRenderer.DrawBell(e.Graphics, bell);
+            var textX = bell.Right + 4;
+            textBounds.Width = Math.Max(0, textBounds.Right - textX);
+            textBounds.X = textX;
+        }
         // Terminal clips a single title line as tabs shrink; neither wrap nor ellipsize.
         TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
-        if (ShowAttention && bounds.Width >= 24) DrawAttentionBadge(e.Graphics, bounds);
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, ClientRectangle);
-    }
-    private static void DrawAttentionBadge(Graphics graphics, Rectangle bounds)
-    {
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var x = bounds.Right - 15; var y = bounds.Top + (bounds.Height - 10) / 2;
-        using (var path = ToolChoiceButton.Rounded(x, y, 13, 10, 2))
-        using (var fill = new SolidBrush(Color.FromArgb(101, 177, 232)))
-        using (var pen = new Pen(Color.FromArgb(14, 23, 30), 1.1f))
-        {
-            graphics.FillPath(fill, path);
-            graphics.DrawLine(pen, x + 2, y + 2, x + 6.5f, y + 5);
-            graphics.DrawLine(pen, x + 11, y + 2, x + 6.5f, y + 5);
-        }
     }
 }
 
@@ -1497,7 +1492,8 @@ internal sealed class MainForm : Form
             if (redraw)
             {
                 NativeMethods.SendMessage(tabButtons.Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
-                tabButtons.Invalidate();
+                // A child button invalidated while redraw was disabled loses its paint region.
+                tabButtons.Invalidate(true);
             }
             updatingTabButtons = false;
         }
@@ -1791,9 +1787,11 @@ internal sealed class MainForm : Form
             launcher.Submit -= LauncherSubmitted;
             launcher.Cancel -= CancelLauncher;
             launcher.SshSelected -= SshSessionSelected;
+            launcher.ModeChanged -= LauncherModeChanged;
             launcher.Submit += LauncherSubmitted;
             launcher.Cancel += CancelLauncher;
             launcher.SshSelected += SshSessionSelected;
+            launcher.ModeChanged += LauncherModeChanged;
         }
         foreach (var terminal in workspace.Panes.OfType<TerminalTile>()) AttachTerminalAttention(terminal);
     }
@@ -1855,7 +1853,7 @@ internal sealed class MainForm : Form
         var browser = pane as BrowserTile ?? (workspace.Tiles.Count == 1 ? workspace.Tiles[0] : null);
         if (browser != null && browser.BrowserAlive)
         {
-            SetWorkspaceIcon(workspace, browser.BrowserKind == "chrome" ? WorkspaceTabIcon.Chrome : WorkspaceTabIcon.Edge);
+            SetWorkspaceIcon(workspace, BrowserIcon(browser.BrowserKind, browser.PrivateMode));
             var title = CleanBrowserTitle(WindowTitle(browser.NativeHandle));
             if (!String.IsNullOrWhiteSpace(title) && !title.StartsWith("DeskMeld-", StringComparison.Ordinal))
                 SetWorkspaceDisplayTitle(workspace, title);
@@ -1870,7 +1868,22 @@ internal sealed class MainForm : Form
         }
         var launcher = pane as BrowserLauncherTile;
         if (launcher != null)
-            SetWorkspaceIcon(workspace, launcher.BrowserKind == "chrome" ? WorkspaceTabIcon.Chrome : launcher.BrowserKind == WslShell.Kind ? WorkspaceTabIcon.Wsl : launcher.IsPowerShell ? (Program.IsAdministrator() ? WorkspaceTabIcon.PowerShellAdmin : WorkspaceTabIcon.PowerShell) : WorkspaceTabIcon.Edge);
+            SetWorkspaceIcon(workspace, launcher.BrowserKind == WslShell.Kind ? WorkspaceTabIcon.Wsl : launcher.IsPowerShell ? (Program.IsAdministrator() ? WorkspaceTabIcon.PowerShellAdmin : WorkspaceTabIcon.PowerShell) : BrowserIcon(launcher.BrowserKind, launcher.PrivateMode));
+    }
+
+    // The tab icon follows the privacy toggle before the page is opened.
+    private void LauncherModeChanged(BrowserLauncherTile launcher)
+    {
+        if (closing || launcher == null || launcher.IsDisposed) return;
+        var workspace = workspaces.FirstOrDefault(item => item.Panes.Contains(launcher));
+        if (workspace != null) UpdateWorkspaceAutoTitle(workspace);
+    }
+
+    // Private browser windows keep the browser logo and add a padlock badge.
+    private static WorkspaceTabIcon BrowserIcon(string browserKind, bool privateMode)
+    {
+        if (browserKind == "chrome") return privateMode ? WorkspaceTabIcon.ChromePrivate : WorkspaceTabIcon.Chrome;
+        return privateMode ? WorkspaceTabIcon.EdgePrivate : WorkspaceTabIcon.Edge;
     }
 
     private static string CleanBrowserTitle(string title)
@@ -1998,7 +2011,7 @@ internal sealed class MainForm : Form
     }
     private BrowserLauncherTile AddWorkspaceLauncher(Workspace workspace, string browserKind, string presetUrl, PaneSplitDirection direction = PaneSplitDirection.LeftRight, bool privateMode = false, bool startupLoading = false, string savedWslDistribution = null)
     {
-        var launcher = new BrowserLauncherTile(wslDistributions) { SavedWslDistribution = savedWslDistribution }; launcher.Submit += LauncherSubmitted; launcher.Cancel += CancelLauncher; launcher.SshSelected += SshSessionSelected;
+        var launcher = new BrowserLauncherTile(wslDistributions) { SavedWslDistribution = savedWslDistribution }; launcher.Submit += LauncherSubmitted; launcher.Cancel += CancelLauncher; launcher.SshSelected += SshSessionSelected; launcher.ModeChanged += LauncherModeChanged;
         launcher.SetBrowser(browserKind); launcher.SetPrivateMode(privateMode);
         if (!String.IsNullOrWhiteSpace(presetUrl)) launcher.SetUrl(presetUrl);
         // Establish the loading-only state before attaching the control to a visible pane.
