@@ -451,6 +451,11 @@ internal sealed class DeskMeldRuntime : IDisposable
         {
             target = source.CreateNewWindowForDrop(screenPoint);
             target.AttachWorkspaceFromTransfer(workspace, 0);
+            // Show the target only after its first workspace and tab are in place,
+            // so an empty white window never appears during the drop animation.
+            target.Show();
+            ActivateWindow(target);
+            target.Activate();
         }
         catch (Exception error)
         {

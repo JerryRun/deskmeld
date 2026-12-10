@@ -179,6 +179,7 @@ internal static class NativeMethods
     [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint thread, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SendMessageTimeout(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] public static extern bool LockWindowUpdate(IntPtr handle);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wParam, string lParam);
 }
@@ -980,7 +981,7 @@ internal sealed class MainForm : Form
     private Panel headerTabsHost, tabActions, tabViewport;
     private Button tabBackward, tabForward;
     private int tabScrollOffset;
-    private bool tabsRefreshPending, closing;
+    private bool updatingTabButtons, closing;
     private readonly ContextMenuStrip favorites = new ContextMenuStrip();
     private readonly HashSet<ToolStripDropDown> openMenus = new HashSet<ToolStripDropDown>();
     private readonly List<FavoriteItem> favoriteItems;
@@ -1011,9 +1012,11 @@ internal sealed class MainForm : Form
     private bool autoOpenWorkspaceFavorites = true;
     private int lastTerminalAttentionTick;
     private Workspace lastTerminalAttentionWorkspace;
+    private int terminalFocusRequest;
     private Panel tabDropMarker;
     private bool workspaceDragActive;
     private bool tabDragCanceled;
+    private int redrawLockDepth;
     private readonly Dictionary<TerminalTile, Action<TerminalNotification>> terminalAttentionHandlers = new Dictionary<TerminalTile, Action<TerminalNotification>>();
     internal DeskMeldRuntime Runtime { get { return runtime; } }
 
@@ -1112,6 +1115,7 @@ internal sealed class MainForm : Form
         Width = 1280; Height = 820; MinimumSize = new Size(760, 520);
         StartPosition = mode == WindowLaunchMode.Primary ? FormStartPosition.CenterScreen : FormStartPosition.Manual;
         FormBorderStyle = FormBorderStyle.None; BackColor = Color.FromArgb(32, 32, 32); ForeColor = Color.White; Font = new Font("Segoe UI", 9);
+        DoubleBuffered = true;
         WindowState = mode == WindowLaunchMode.Primary ? FormWindowState.Maximized : FormWindowState.Normal;
         appIcon = LoadAppIcon(); if (appIcon != null) Icon = appIcon;
         LoadSettings(); LoadFavorites(); LoadWorkspaceFavorites();
@@ -1129,12 +1133,13 @@ internal sealed class MainForm : Form
             if (usePowerShellFallback && !startingForTerminal)
             {
                 var title = Program.IsAdministrator() ? "管理员:PowerShell" : "PowerShell";
-                var workspace = CreateWorkspace(title);
+                var workspace = CreateWorkspace(title, false);
                 var terminal = CreateTerminalTile(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
                 terminal.AccessibleName = title;
                 workspace.AddPane(terminal);
                 workspace.Text = title;
-                workspace.TabIcon = terminal.TabIconKind;
+                UpdateWorkspaceAutoTitle(workspace);
+                SelectWorkspace(workspace);
             }
             else
             {
@@ -1255,7 +1260,13 @@ internal sealed class MainForm : Form
         if (select) SelectWorkspace(workspace);
         return workspace;
     }
-    private void AddWorkspace(string name) { CreateWorkspace(name); AddLauncher(null); }
+    private void AddWorkspace(string name)
+    {
+        var workspace = CreateWorkspace(name, false);
+        var launcher = AddWorkspaceLauncher(workspace, "msedge", null);
+        SelectWorkspace(workspace);
+        launcher.FocusBrowser();
+    }
     internal WindowSessionBookmark CaptureWindowSession()
     {
         if (IsDisposed || Disposing) return null;
@@ -1326,14 +1337,67 @@ internal sealed class MainForm : Form
     private void SelectWorkspace(Workspace workspace)
     {
         if (closing || workspace == null || workspace.IsDisposed || workspace.Disposing || !workspaces.Contains(workspace)) return;
-        ReleaseBrowserInputQueues(); selectedWorkspace = workspace; ClearWorkspaceAttention(workspace);
-        foreach (var item in workspaces.ToArray())
+        var changed = selectedWorkspace != workspace;
+        WithWindowRedraw(delegate
         {
-            item.Visible = item == workspace;
-            foreach (var tile in item.Tiles) if (item == workspace) tile.ShowBrowser(); else tile.HideBrowser();
+            ClearWorkspaceAttention(workspace);
+            if (changed)
+            {
+                ReleaseBrowserInputQueues();
+                var previous = selectedWorkspace;
+                selectedWorkspace = workspace;
+                if (previous != null && previous != workspace && !previous.IsDisposed && !previous.Disposing)
+                {
+                    previous.Visible = false;
+                    foreach (var tile in previous.Tiles.ToArray()) if (!tile.IsDisposed) tile.HideBrowser();
+                }
+                foreach (var item in workspaces.ToArray()) item.Visible = item == workspace;
+                foreach (var tile in workspace.Tiles.ToArray()) if (!tile.IsDisposed) tile.ShowBrowser();
+                workspace.BringToFront();
+            }
+            workspace.LayoutPanes(); UpdateWorkspaceAutoTitle(workspace); RefreshTabButtons();
+            StartWorkspaceStartupPanes(workspace);
+        });
+        ScheduleTerminalFocus(workspace);
+    }
+
+    private void ScheduleTerminalFocus(Workspace workspace)
+    {
+        var terminal = workspace == null ? null : workspace.ActivePane as TerminalTile;
+        if (terminal == null || terminal.IsDisposed || !IsHandleCreated || closing) return;
+        var request = ++terminalFocusRequest;
+        try
+        {
+            BeginInvoke((Action)delegate
+            {
+                if (request != terminalFocusRequest || closing || IsDisposed || Disposing || workspaceDragActive ||
+                    selectedWorkspace != workspace || !workspace.Visible || terminal.IsDisposed || !terminal.Visible) return;
+                terminal.FocusTerminal();
+            });
         }
-        workspace.BringToFront(); workspace.LayoutPanes(); UpdateWorkspaceAutoTitle(workspace); RefreshTabButtons();
-        StartWorkspaceStartupPanes(workspace);
+        catch (InvalidOperationException) { }
+    }
+
+    private void WithWindowRedraw(Action action)
+    {
+        if (action == null) return;
+        var acquire = redrawLockDepth == 0 && IsHandleCreated && !IsDisposed && !Disposing;
+        var locked = acquire && NativeMethods.LockWindowUpdate(Handle);
+        redrawLockDepth++;
+        try { action(); }
+        finally
+        {
+            redrawLockDepth--;
+            if (locked)
+            {
+                NativeMethods.LockWindowUpdate(IntPtr.Zero);
+                if (!IsDisposed && !Disposing)
+                {
+                    Invalidate(true);
+                    Update();
+                }
+            }
+        }
     }
     private bool updatingTabWidths;
     private int tabItemWidth = 180;
@@ -1390,90 +1454,142 @@ internal sealed class MainForm : Form
     }
     private void RefreshTabButtons()
     {
-        if (closing || IsDisposed || Disposing) return;
-        if (!IsHandleCreated) { RebuildTabButtons(); return; }
-        if (tabsRefreshPending) return;
-        tabsRefreshPending = true;
-        BeginInvoke((Action)delegate
-        {
-            tabsRefreshPending = false;
-            if (!closing && !IsDisposed && !Disposing) RebuildTabButtons();
-        });
-    }
-    private void RebuildTabButtons()
-    {
+        if (closing || IsDisposed || Disposing || tabButtons == null || tabButtons.IsDisposed) return;
+        if (updatingTabButtons) return;
+        updatingTabButtons = true;
+        var redraw = tabButtons.IsHandleCreated;
+        if (redraw) NativeMethods.SendMessage(tabButtons.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
         tabButtons.SuspendLayout();
-        foreach (Control control in tabButtons.Controls.Cast<Control>().ToArray()) control.Dispose();
-        foreach (var workspace in workspaces)
+        try
         {
-            var item = workspace; var holder = new Panel { Width = 180, Height = 32, Margin = new Padding(0, 0, 2, 0) };
-            holder.Tag = item;
-            var button = new WorkspaceTabButton { Text = item.Text, AccessibleName = item.Text, AutoEllipsis = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat, BackColor = item == selectedWorkspace ? Color.FromArgb(12, 12, 12) : Color.FromArgb(32, 32, 32), ForeColor = Color.Gainsboro, Padding = new Padding(8, 0, 4, 0), Margin = Padding.Empty, TabStop = false, ShowAttention = item.NeedsAttention, IconKind = item.TabIcon };
-            button.FlatAppearance.BorderSize = 0; button.FlatAppearance.MouseOverBackColor = Color.FromArgb(52, 52, 52); button.FlatAppearance.MouseDownBackColor = Color.FromArgb(64, 64, 64);
-            button.Click += delegate { SelectWorkspace(item); }; tooltips.SetToolTip(button, WorkspaceTabTooltip(item));
-            var dragOrigin = Point.Empty;
-            button.MouseDown += delegate(object sender, MouseEventArgs args) { if (args.Button == MouseButtons.Left) dragOrigin = args.Location; };
-            button.MouseMove += delegate(object sender, MouseEventArgs args)
+            var live = new HashSet<Workspace>(workspaces);
+            foreach (Control control in tabButtons.Controls.Cast<Control>().ToArray())
             {
-                if ((args.Button & MouseButtons.Left) == 0 || dragOrigin.IsEmpty) return;
-                if (Math.Abs(args.X - dragOrigin.X) < SystemInformation.DragSize.Width && Math.Abs(args.Y - dragOrigin.Y) < SystemInformation.DragSize.Height) return;
-                dragOrigin = Point.Empty;
-                BeginTabDrag(item);
-            };
-            button.QueryContinueDrag += delegate(object sender, QueryContinueDragEventArgs args) { if (args.EscapePressed || args.Action == DragAction.Cancel) tabDragCanceled = true; };
-            var close = MakeTabButton("\uE8BB", item == selectedWorkspace); SetIcon(close, 10); close.Dock = DockStyle.Right; close.Width = 24; close.Click += delegate { CloseWorkspace(item); }; tooltips.SetToolTip(close, "关闭标签页"); close.AccessibleName = "关闭标签页";
-            var menu = new ContextMenuStrip { Renderer = new TabMenuRenderer(), Font = Font, Padding = new Padding(0, 6, 0, 6), ImageScalingSize = new Size(16, 16) };
-            var paneInfo = new ToolStripMenuItem("当前窗格") { Enabled = false, AutoSize = true, Padding = new Padding(0, 10, 0, 10) }; menu.Items.Add(paneInfo);
-            menu.Items.Add(MakeTabMenuItem("重命名", "\uE8AC", delegate { RenameWorkspace(item); }));
-            var saveFavorite = MakeTabMenuItem("收藏标签页", "\uE734", delegate { SetWorkspaceFavorite(item, true); });
-            var removeFavorite = MakeTabMenuItem("取消收藏", null, delegate { SetWorkspaceFavorite(item, false); });
-            var openOnStartup = MakeTabMenuItem("启动时打开", null, delegate
+                var workspace = control.Tag as Workspace;
+                if (workspace != null && live.Contains(workspace)) continue;
+                tabButtons.Controls.Remove(control);
+                control.Dispose();
+            }
+
+            var holders = new Dictionary<Workspace, Control>();
+            foreach (Control control in tabButtons.Controls)
             {
-                var bookmark = FindWorkspaceBookmark(item);
-                if (bookmark != null && bookmark.IsFavorite)
-                    SaveWorkspaceOptions(item, true, !bookmark.OpenOnStartup);
-            });
-            menu.Items.Add(saveFavorite);
-            menu.Items.Add(removeFavorite);
-            menu.Items.Add(openOnStartup);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(MakeTabMenuItem("左右拆分当前窗格", null, delegate { SelectWorkspace(item); AddLauncher(null); }));
-            menu.Items.Add(MakeTabMenuItem("上下拆分当前窗格", null, delegate { SelectWorkspace(item); AddLauncher(null, PaneSplitDirection.TopBottom); }));
-            menu.Items.Add(MakeTabMenuItem("打开 PowerShell", null, delegate { SelectWorkspace(item); AddPowerShell(); }));
-            menu.Items.Add(new ToolStripSeparator());
-            var closeMenu = MakeTabMenuItem("关闭", null, null);
-            closeMenu.DropDown.Renderer = menu.Renderer;
-            closeMenu.DropDown.Font = menu.Font; closeMenu.DropDown.Padding = menu.Padding;
-            var closePane = MakeTabMenuItem("关闭窗格", null, delegate { ClosePane(item); }); closeMenu.DropDownItems.Add(closePane);
-            closeMenu.DropDownItems.Add(MakeTabMenuItem("关闭标签页", null, delegate { CloseWorkspace(item); }));
-            var closeOthers = MakeTabMenuItem("关闭其他标签", null, delegate { CloseOtherWorkspaces(item); }); closeMenu.DropDownItems.Add(closeOthers);
-            menu.Items.Add(closeMenu);
-            menu.Items.Add(MakeTabMenuItem("关闭标签页", "\uE8BB", delegate { CloseWorkspace(item); }));
-            menu.Disposed += delegate { foreach (ToolStripItem entry in menu.Items) if (entry.Image != null) entry.Image.Dispose(); };
-            TrackMenu(menu);
-            menu.Opening += delegate
+                var workspace = control.Tag as Workspace;
+                if (workspace != null) holders[workspace] = control;
+            }
+            foreach (var workspace in workspaces)
             {
-                var bookmark = FindWorkspaceBookmark(item);
-                var saved = bookmark != null && bookmark.IsFavorite;
-                saveFavorite.Text = saved ? "更新收藏" : "收藏标签页";
-                removeFavorite.Visible = saved;
-                openOnStartup.Enabled = saved;
-                openOnStartup.Checked = saved && bookmark.OpenOnStartup;
-                var browser = item.ActivePane as BrowserTile;
-                paneInfo.Text = browser != null ? (browser.BrowserKind == "chrome" ? "Chrome" : "Edge") + (browser.PrivateMode ? " · 隐私模式" : " · 普通模式") : item.ActivePane is TerminalTile ? ((TerminalTile)item.ActivePane).DisplayName + " 终端" : "待创建窗格";
-                var activeLauncher = item.ActivePane as BrowserLauncherTile;
-                closePane.Enabled = item.Panes.Count > 0 && (activeLauncher == null || !activeLauncher.Busy);
-                closeOthers.Enabled = workspaces.Count > 1;
-            };
-            holder.ContextMenuStrip = menu; button.ContextMenuStrip = menu; close.ContextMenuStrip = menu; holder.Disposed += delegate { menu.Dispose(); };
-            holder.MouseEnter += delegate { if (holder.Width < 70) close.Visible = true; };
-            button.MouseEnter += delegate { if (holder.Width < 70) close.Visible = true; };
-            EventHandler leave = delegate { if (holder.Width < 70 && item != selectedWorkspace && !holder.ClientRectangle.Contains(holder.PointToClient(Cursor.Position))) close.Visible = false; };
-            holder.MouseLeave += leave; button.MouseLeave += leave; close.MouseLeave += leave;
-            holder.Controls.Add(button); holder.Controls.Add(close); holder.Controls.SetChildIndex(button, 0); tabButtons.Controls.Add(holder);
-            ConfigureTabDropTarget(holder); ConfigureTabDropTarget(button); ConfigureTabDropTarget(close);
+                Control holder;
+                if (!holders.TryGetValue(workspace, out holder))
+                {
+                    holder = CreateTabHolder(workspace);
+                    tabButtons.Controls.Add(holder);
+                    holders[workspace] = holder;
+                }
+                UpdateTabHolder(holder, workspace);
+            }
+            for (int index = 0; index < workspaces.Count; index++)
+                tabButtons.Controls.SetChildIndex(holders[workspaces[index]], index);
         }
-        tabButtons.ResumeLayout(true); UpdateTabWidths();
+        finally
+        {
+            tabButtons.ResumeLayout(true);
+            if (redraw)
+            {
+                NativeMethods.SendMessage(tabButtons.Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
+                tabButtons.Invalidate();
+            }
+            updatingTabButtons = false;
+        }
+        UpdateTabWidths();
+    }
+
+    private Control CreateTabHolder(Workspace item)
+    {
+        var holder = new Panel { Width = 180, Height = 32, Margin = new Padding(0, 0, 2, 0) };
+        holder.Tag = item;
+        var button = new WorkspaceTabButton { Text = item.Text, AccessibleName = item.Text, AutoEllipsis = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat, BackColor = item == selectedWorkspace ? Color.FromArgb(12, 12, 12) : Color.FromArgb(32, 32, 32), ForeColor = Color.Gainsboro, Padding = new Padding(8, 0, 4, 0), Margin = Padding.Empty, TabStop = false, ShowAttention = item.NeedsAttention, IconKind = item.TabIcon };
+        button.FlatAppearance.BorderSize = 0; button.FlatAppearance.MouseOverBackColor = Color.FromArgb(52, 52, 52); button.FlatAppearance.MouseDownBackColor = Color.FromArgb(64, 64, 64);
+        button.Click += delegate { SelectWorkspace(item); }; tooltips.SetToolTip(button, WorkspaceTabTooltip(item));
+        var dragOrigin = Point.Empty;
+        button.MouseDown += delegate(object sender, MouseEventArgs args) { if (args.Button == MouseButtons.Left) dragOrigin = args.Location; };
+        button.MouseMove += delegate(object sender, MouseEventArgs args)
+        {
+            if ((args.Button & MouseButtons.Left) == 0 || dragOrigin.IsEmpty) return;
+            if (Math.Abs(args.X - dragOrigin.X) < SystemInformation.DragSize.Width && Math.Abs(args.Y - dragOrigin.Y) < SystemInformation.DragSize.Height) return;
+            dragOrigin = Point.Empty;
+            BeginTabDrag(item);
+        };
+        button.QueryContinueDrag += delegate(object sender, QueryContinueDragEventArgs args) { if (args.EscapePressed || args.Action == DragAction.Cancel) tabDragCanceled = true; };
+        var close = MakeTabButton("\uE8BB", item == selectedWorkspace); SetIcon(close, 10); close.Dock = DockStyle.Right; close.Width = 24; close.Click += delegate { CloseWorkspace(item); }; tooltips.SetToolTip(close, "关闭标签页"); close.AccessibleName = "关闭标签页";
+        var menu = new ContextMenuStrip { Renderer = new TabMenuRenderer(), Font = Font, Padding = new Padding(0, 6, 0, 6), ImageScalingSize = new Size(16, 16) };
+        var paneInfo = new ToolStripMenuItem("当前窗格") { Enabled = false, AutoSize = true, Padding = new Padding(0, 10, 0, 10) }; menu.Items.Add(paneInfo);
+        menu.Items.Add(MakeTabMenuItem("重命名", "\uE8AC", delegate { RenameWorkspace(item); }));
+        var saveFavorite = MakeTabMenuItem("收藏标签页", "\uE734", delegate { SetWorkspaceFavorite(item, true); });
+        var removeFavorite = MakeTabMenuItem("取消收藏", null, delegate { SetWorkspaceFavorite(item, false); });
+        var openOnStartup = MakeTabMenuItem("启动时打开", null, delegate
+        {
+            var bookmark = FindWorkspaceBookmark(item);
+            if (bookmark != null && bookmark.IsFavorite)
+                SaveWorkspaceOptions(item, true, !bookmark.OpenOnStartup);
+        });
+        menu.Items.Add(saveFavorite);
+        menu.Items.Add(removeFavorite);
+        menu.Items.Add(openOnStartup);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(MakeTabMenuItem("左右拆分当前窗格", null, delegate { SelectWorkspace(item); AddLauncher(null); }));
+        menu.Items.Add(MakeTabMenuItem("上下拆分当前窗格", null, delegate { SelectWorkspace(item); AddLauncher(null, PaneSplitDirection.TopBottom); }));
+        menu.Items.Add(MakeTabMenuItem("打开 PowerShell", null, delegate { SelectWorkspace(item); AddPowerShell(); }));
+        menu.Items.Add(new ToolStripSeparator());
+        var closeMenu = MakeTabMenuItem("关闭", null, null);
+        closeMenu.DropDown.Renderer = menu.Renderer;
+        closeMenu.DropDown.Font = menu.Font; closeMenu.DropDown.Padding = menu.Padding;
+        var closePane = MakeTabMenuItem("关闭窗格", null, delegate { ClosePane(item); }); closeMenu.DropDownItems.Add(closePane);
+        closeMenu.DropDownItems.Add(MakeTabMenuItem("关闭标签页", null, delegate { CloseWorkspace(item); }));
+        var closeOthers = MakeTabMenuItem("关闭其他标签", null, delegate { CloseOtherWorkspaces(item); }); closeMenu.DropDownItems.Add(closeOthers);
+        menu.Items.Add(closeMenu);
+        menu.Items.Add(MakeTabMenuItem("关闭标签页", "\uE8BB", delegate { CloseWorkspace(item); }));
+        menu.Disposed += delegate { foreach (ToolStripItem entry in menu.Items) if (entry.Image != null) entry.Image.Dispose(); };
+        TrackMenu(menu);
+        menu.Opening += delegate
+        {
+            var bookmark = FindWorkspaceBookmark(item);
+            var saved = bookmark != null && bookmark.IsFavorite;
+            saveFavorite.Text = saved ? "更新收藏" : "收藏标签页";
+            removeFavorite.Visible = saved;
+            openOnStartup.Enabled = saved;
+            openOnStartup.Checked = saved && bookmark.OpenOnStartup;
+            var browser = item.ActivePane as BrowserTile;
+            paneInfo.Text = browser != null ? (browser.BrowserKind == "chrome" ? "Chrome" : "Edge") + (browser.PrivateMode ? " · 隐私模式" : " · 普通模式") : item.ActivePane is TerminalTile ? ((TerminalTile)item.ActivePane).DisplayName + " 终端" : "待创建窗格";
+            var activeLauncher = item.ActivePane as BrowserLauncherTile;
+            closePane.Enabled = item.Panes.Count > 0 && (activeLauncher == null || !activeLauncher.Busy);
+            closeOthers.Enabled = workspaces.Count > 1;
+        };
+        holder.ContextMenuStrip = menu; button.ContextMenuStrip = menu; close.ContextMenuStrip = menu; holder.Disposed += delegate { menu.Dispose(); };
+        holder.MouseEnter += delegate { if (holder.Width < 70) close.Visible = true; };
+        button.MouseEnter += delegate { if (holder.Width < 70) close.Visible = true; };
+        EventHandler leave = delegate { if (holder.Width < 70 && item != selectedWorkspace && !holder.ClientRectangle.Contains(holder.PointToClient(Cursor.Position))) close.Visible = false; };
+        holder.MouseLeave += leave; button.MouseLeave += leave; close.MouseLeave += leave;
+        holder.Controls.Add(button); holder.Controls.Add(close); holder.Controls.SetChildIndex(button, 0);
+        ConfigureTabDropTarget(holder); ConfigureTabDropTarget(button); ConfigureTabDropTarget(close);
+        return holder;
+    }
+
+    private void UpdateTabHolder(Control holder, Workspace item)
+    {
+        var button = holder.Controls.OfType<WorkspaceTabButton>().FirstOrDefault();
+        if (button == null) return;
+        var selected = item == selectedWorkspace;
+        var changed = button.Text != item.Text || button.IconKind != item.TabIcon || button.ShowAttention != item.NeedsAttention || button.BackColor != (selected ? Color.FromArgb(12, 12, 12) : Color.FromArgb(32, 32, 32));
+        button.Text = item.Text;
+        button.AccessibleName = item.Text;
+        button.IconKind = item.TabIcon;
+        button.ShowAttention = item.NeedsAttention;
+        button.BackColor = selected ? Color.FromArgb(12, 12, 12) : Color.FromArgb(32, 32, 32);
+        var close = holder.Controls.OfType<Button>().FirstOrDefault(control => control.AccessibleName == "关闭标签页");
+        if (close != null) close.BackColor = selected ? Color.FromArgb(12, 12, 12) : Color.FromArgb(32, 32, 32);
+        tooltips.SetToolTip(button, WorkspaceTabTooltip(item));
+        if (changed) button.Invalidate();
     }
 
     private bool WorkspaceCanMove(Workspace workspace)
@@ -1533,8 +1649,6 @@ internal sealed class MainForm : Form
         origin.X = Math.Max(area.Left, Math.Min(area.Right - form.Width, origin.X));
         origin.Y = Math.Max(area.Top, Math.Min(area.Bottom - form.Height, origin.Y));
         form.Location = origin;
-        form.Show();
-        runtime.ActivateWindow(form);
         return form;
     }
 
@@ -1638,7 +1752,7 @@ internal sealed class MainForm : Form
         if (wasSelected) selectedWorkspace = null;
         deck.Controls.Remove(workspace);
         if (wasSelected && workspaces.Count > 0) SelectWorkspace(workspaces.Last());
-        RefreshTabButtons();
+        else RefreshTabButtons();
         return true;
     }
 
@@ -1651,7 +1765,6 @@ internal sealed class MainForm : Form
         if (workspace.Parent != deck) deck.Controls.Add(workspace);
         BindWorkspaceEvents(workspace);
         SelectWorkspace(workspace);
-        RefreshTabButtons();
     }
 
     internal void MoveWorkspaceInTabStrip(Workspace workspace, int index)
@@ -1660,11 +1773,10 @@ internal sealed class MainForm : Form
         if (previous < 0 || !WorkspaceCanMoveForDrop(workspace)) return;
         index = Math.Max(0, Math.Min(workspaces.Count, index));
         if (index > previous) index--;
-        if (index == previous) { SelectWorkspace(workspace); return; }
+        if (index == previous) { RefreshTabButtons(); return; }
         workspaces.RemoveAt(previous);
         workspaces.Insert(index, workspace);
-        SelectWorkspace(workspace);
-        RefreshTabButtons();
+        if (selectedWorkspace == workspace) RefreshTabButtons(); else SelectWorkspace(workspace);
     }
 
     internal void CloseIfEmpty()
@@ -1825,6 +1937,11 @@ internal sealed class MainForm : Form
     private void CloseWorkspace(Workspace workspace)
     {
         if (closing || !workspaces.Contains(workspace)) return;
+        if (workspaces.Count > 1) WithWindowRedraw(delegate { CloseWorkspaceCore(workspace); });
+        else CloseWorkspaceCore(workspace);
+    }
+    private void CloseWorkspaceCore(Workspace workspace)
+    {
         startupPending.Remove(workspace);
         var wasSelected = selectedWorkspace == workspace;
         workspaces.Remove(workspace);
@@ -1835,7 +1952,7 @@ internal sealed class MainForm : Form
         foreach (var tile in workspace.Tiles.ToArray()) tile.CloseBrowser();
         deck.Controls.Remove(workspace); workspace.Dispose();
         if (workspaces.Count == 0) { Close(); return; }
-        SelectWorkspace(wasSelected ? workspaces.Last() : selectedWorkspace); RefreshTabButtons();
+        if (wasSelected) SelectWorkspace(workspaces.Last()); else RefreshTabButtons();
     }
     private void CloseOtherWorkspaces(Workspace workspace)
     {
@@ -1886,7 +2003,11 @@ internal sealed class MainForm : Form
         if (!String.IsNullOrWhiteSpace(presetUrl)) launcher.SetUrl(presetUrl);
         // Establish the loading-only state before attaching the control to a visible pane.
         if (startupLoading) launcher.SetStartupLoading("正在恢复 " + (browserKind == WslShell.Kind ? "WSL" : launcher.IsTerminal ? "PowerShell" : "网页") + "…");
+        // Add the pane hidden so the work area never paints its default size
+        // before the split layout assigns the real bounds.
+        launcher.Visible = false;
         workspace.Launchers.Add(launcher); workspace.AddPane(launcher, direction);
+        launcher.Visible = true;
         UpdateWorkspaceAutoTitle(workspace);
         if (!startupLoading && String.IsNullOrWhiteSpace(presetUrl)) launcher.FocusBrowser();
         return launcher;

@@ -262,6 +262,7 @@ internal sealed class BrowserLauncherTile : Panel
     private bool startupLoading;
     public bool IsStartupLoading { get { return startupLoading; } }
     private bool layingOut;
+    private bool scrollLayoutReady, scrollLayoutScheduled;
     private string kind = "msedge", browserUrl = "https://www.bing.com/", terminalDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private string wslDirectory = WslShell.Home;
     private readonly Task<string[]> distributionTask;
@@ -281,7 +282,8 @@ internal sealed class BrowserLauncherTile : Panel
     {
         this.distributionTask = distributionTask;
         FloeDataDirectory = String.IsNullOrWhiteSpace(floeDataDirectory) ? FloeSshSessions.DefaultDirectory : floeDataDirectory;
-        BackColor = Color.FromArgb(12, 12, 12); Margin = Padding.Empty; AutoScroll = true;
+        BackColor = Color.FromArgb(12, 12, 12); Margin = Padding.Empty; AutoScroll = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         card = new RoundedCard { Size = new Size(520, 428), BackColor = Color.FromArgb(24, 24, 24), BorderColor = Color.FromArgb(48, 48, 48), Radius = 14 };
         title = Label("新建窗格", 21, Color.FromArgb(241, 243, 245));
         hint = Label("选择常用工具，放进当前工作区", 10, Color.FromArgb(156, 162, 170));
@@ -373,7 +375,7 @@ internal sealed class BrowserLauncherTile : Panel
         distributionLabel.Visible = distributions.Visible = wsl;
         floeHint.Visible = kind == "powershell";
         loadingText.Visible = loader.Visible = false;
-        int available = Math.Max(196, ClientSize.Width - 32);
+        int available = Math.Max(96, ClientSize.Width - 16);
         const int bookmarkWidth = 196, bookmarkGap = 12;
         bool withBookmarks = (kind == "powershell" || !IsTerminal) && available >= 560;
         int formWidth = withBookmarks ? Math.Min(520, available - 48 - bookmarkWidth - bookmarkGap) : Math.Min(520, available);
@@ -421,11 +423,40 @@ internal sealed class BrowserLauncherTile : Panel
             floeHint.SetBounds(footerLeft, card.Bottom + 10, footerWidth, 24);
         }
         var contentBottom = floeHint.Visible ? floeHint.Bottom : card.Bottom;
-        bool overflow = contentBottom + 16 > ClientSize.Height || card.Width + 32 > ClientSize.Width;
+        // Native scroll bars are never useful before the pane has received its
+        // first real size. Enabling them here made a new tab briefly show a
+        // tiny control with both scroll bars in the upper-left corner.
+        bool overflow = scrollLayoutReady && contentBottom + 16 > ClientSize.Height;
         AutoScroll = overflow;
-        if (overflow) AutoScrollMinSize = new Size(Math.Max(card.Width + 32, floeHint.Visible ? floeHint.Right + 16 : 0), contentBottom + 32);
+        if (overflow)
+        {
+            // Use a vertical-only viewport. The card is already fitted to the
+            // available width, so a horizontal scrollbar would only be noise.
+            AutoScrollMinSize = new Size(0, contentBottom + 32);
+            HorizontalScroll.Enabled = false;
+            HorizontalScroll.Visible = false;
+        }
         }
         finally { ResumeLayout(true); layingOut = false; }
+    }
+
+    protected override void OnVisibleChanged(EventArgs args)
+    {
+        base.OnVisibleChanged(args);
+        if (Visible) ScheduleScrollLayout();
+    }
+
+    private void ScheduleScrollLayout()
+    {
+        if (scrollLayoutScheduled || !IsHandleCreated || IsDisposed) return;
+        scrollLayoutScheduled = true;
+        BeginInvoke((Action)delegate
+        {
+            scrollLayoutScheduled = false;
+            if (IsDisposed || Disposing) return;
+            scrollLayoutReady = true;
+            LayoutCard();
+        });
     }
     private void SelectTool(string value)
     {
@@ -554,6 +585,7 @@ internal sealed class BrowserLauncherTile : Panel
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
+        ScheduleScrollLayout();
         if (bookmarkTask != null) ApplyBookmarkTask(bookmarkTask, bookmarkLoadVersion, bookmarkTaskKind);
         if (sshTask != null) ApplySshTask(sshTask, sshLoadVersion);
         if (kind == WslShell.Kind) PopulateDistributions();

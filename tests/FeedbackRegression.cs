@@ -78,7 +78,11 @@ internal static class FeedbackRegression
             form.WindowState = FormWindowState.Normal; form.Size = new Size(1150, 760); form.Show(); Pump(100);
             var workspaces = Field<List<Workspace>>(form, "workspaces");
             var initialStrip = Field<FlowLayoutPanel>(form, "tabButtons"); var initialActions = Field<Panel>(form, "tabActions");
-            var initialHolder = initialStrip.Controls.Cast<Control>().Single(control => control.Tag == workspaces[0]);
+            var originalWorkspace = workspaces[0];
+            var initialHolder = initialStrip.Controls.Cast<Control>().Single(control => control.Tag == originalWorkspace);
+            var initialTab = initialHolder.Controls.OfType<WorkspaceTabButton>().Single();
+            Check(Convert.ToBoolean(typeof(Control).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form, null)),
+                "The main window uses double buffering while switching content panes");
             Check(Math.Abs(initialActions.Left - initialHolder.Right - initialHolder.Margin.Right) <= 2, "Workspace actions follow the last tab while there is spare room");
             var launcher = workspaces[0].Launchers[0]; Capture(form, "new-pane-refined.png");
             var urlField = Field<TextBox>(launcher, "url"); urlField.SelectAll(); launcher.FocusBrowser(); Pump(50);
@@ -96,6 +100,23 @@ internal static class FeedbackRegression
             launcher.SetBrowser("chrome"); launcher.SetPrivateMode(true); Check(launcher.PrivateMode, "Privacy toggle");
             launcher.Size = new Size(300, 620); launcher.PerformLayout();
             var card = launcher.Controls[0]; Check(card.Width <= launcher.ClientSize.Width, "Creation card fits a narrow pane");
+            Call(form, "AddWorkspace", "新增标签稳定性");
+            Check(ReferenceEquals(initialHolder, initialStrip.Controls.Cast<Control>().Single(control => control.Tag == originalWorkspace)),
+                "Adding a tab reuses existing tab controls instead of rebuilding the strip");
+            var stableWorkspace = workspaces.Last(); var stableLauncher = stableWorkspace.Launchers[0];
+            Check(!stableLauncher.HorizontalScroll.Visible && !stableLauncher.VerticalScroll.Visible,
+                "A newly created tab never paints a transient scrollbar frame");
+            Check(!stableLauncher.IsHandleCreated || !stableLauncher.AutoScroll,
+                "The new launcher defers native scrolling until it has a real pane size");
+            Call(form, "MoveWorkspaceInTabStrip", stableWorkspace, 0);
+            Check(ReferenceEquals(initialTab, initialStrip.Controls.Cast<Control>().Single(control => control.Tag == originalWorkspace).Controls.OfType<WorkspaceTabButton>().Single()),
+                "Moving a tab preserves its existing tab controls");
+            var stableHolder = initialStrip.Controls.Cast<Control>().Single(control => control.Tag == stableWorkspace);
+            var stableTab = stableHolder.Controls.OfType<WorkspaceTabButton>().Single();
+            Call(form, "CloseWorkspace", originalWorkspace); Pump(20);
+            Check(workspaces.Contains(stableWorkspace) && ReferenceEquals(stableHolder, initialStrip.Controls.Cast<Control>().Single(control => control.Tag == stableWorkspace)) &&
+                ReferenceEquals(stableTab, stableHolder.Controls.OfType<WorkspaceTabButton>().Single()),
+                "Closing another tab preserves the selected tab controls");
             Call(form, "AddLauncher", (string)"https://example.org/", PaneSplitDirection.TopBottom); Pump(100);
             Call(form, "ClosePane", workspaces[0]); Pump(100);
             for (int i = 0; i < 11; i++) Call(form, "AddWorkspace", "工作区 " + (i + 2));
@@ -126,6 +147,60 @@ internal static class FeedbackRegression
             form.Close(); Pump(100);
         }
         Console.WriteLine("PASS refined launcher, narrow layout, adaptive tab widths and reserved actions");
+    }
+    public static void InitialPowerShellTab()
+    {
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Public | BindingFlags.Static).SetValue(null, Path.Combine(Path.GetTempPath(), "DeskMeld-initial-tab-" + Guid.NewGuid().ToString("N")));
+        using (var form = new MainForm(null, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000, true, true))
+        {
+            form.WindowState = FormWindowState.Normal; form.Size = new Size(1000, 700); form.Show(); Pump(100);
+            var workspaces = Field<List<Workspace>>(form, "workspaces");
+            Check(workspaces.Count == 1, "PowerShell fallback creates the initial tab immediately");
+            var workspace = workspaces[0];
+            Check(workspace.TabIcon != WorkspaceTabIcon.None, "The initial PowerShell tab has its icon before any pane is added");
+            var strip = Field<FlowLayoutPanel>(form, "tabButtons");
+            var tab = strip.Controls.Cast<Control>().Single(control => control.Tag == workspace).Controls.OfType<WorkspaceTabButton>().Single();
+            Check(tab.IconKind == workspace.TabIcon, "The initial tab renders the PowerShell icon on first paint");
+            using (var bitmap = new Bitmap(tab.Width, tab.Height))
+            {
+                tab.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                int colored = 0;
+                for (int y = 4; y < bitmap.Height - 4; y++)
+                    for (int x = 4; x < Math.Min(30, bitmap.Width); x++)
+                    {
+                        var pixel = bitmap.GetPixel(x, y);
+                        if (Math.Max(pixel.R, Math.Max(pixel.G, pixel.B)) - Math.Min(pixel.R, Math.Min(pixel.G, pixel.B)) > 25) colored++;
+                    }
+                Check(colored > 10, "The initial PowerShell icon is actually painted into the tab, colored pixels=" + colored);
+                Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots"));
+                bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots", "initial-admin-powershell-tab.png"));
+            }
+            form.Close(); Pump(50);
+        }
+        Console.WriteLine("PASS initial PowerShell icon");
+    }
+    public static void DropWindowIsPreparedBeforeShown()
+    {
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Public | BindingFlags.Static).SetValue(null, Path.Combine(Path.GetTempPath(), "DeskMeld-drop-window-" + Guid.NewGuid().ToString("N")));
+        var runtime = new DeskMeldRuntime();
+        using (var source = new MainForm(runtime, WindowLaunchMode.Primary, false, (browser, arguments) => { }, 1000))
+        {
+            source.WindowState = FormWindowState.Normal; source.Size = new Size(900, 600);
+            source.Location = new Point(20, 20); source.Show(); Pump(100);
+            var workspaces = Field<List<Workspace>>(source, "workspaces");
+            var workspace = workspaces[0];
+            var target = source.CreateNewWindowForDrop(new Point(320, 260));
+            Check(!target.Visible, "A drag-out window stays hidden until its first tab and pane are attached");
+            Check(source.DetachWorkspaceForTransfer(workspace), "The dragged workspace detaches from its source window");
+            target.AttachWorkspaceFromTransfer(workspace, 0);
+            Check(!target.Visible && target.WorkspaceIndex(workspace) == 0,
+                "The drag-out window is fully prepared before its first paint");
+            target.Show(); Pump(100);
+            Check(target.Visible && target.WorkspaceIndex(workspace) == 0, "The prepared drag-out window shows with the transferred tab");
+            target.Close(); Pump(50);
+        }
+        runtime.Dispose();
+        Console.WriteLine("PASS drag-out window prepared before show");
     }
     private static void CheckSelectedTabVisible(MainForm form, Workspace selected)
     {

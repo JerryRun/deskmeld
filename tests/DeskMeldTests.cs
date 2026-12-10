@@ -131,12 +131,15 @@ internal static class DeskMeldTests
                 Run("Tab drag outside creates a window", TabDragOutsideCreatesWindow);
                 Run("Maximized window restores for drag", MaximizedWindowRestoresForDrag);
                 Run("Close-pane shortcut cascade", ClosePaneShortcutCascade);
+                Run("Tab selection focuses terminal", TabClickFocusesTerminal);
                 Run("Independent favorite and startup options", MainWindow);
                 Run("Editing a command shortcut", CommandShortcut);
             }
             if (args.Contains("--feedback"))
             {
                 Run("Pane selection borders", FeedbackRegression.Borders);
+                Run("Initial PowerShell icon", FeedbackRegression.InitialPowerShellTab);
+                Run("Drag-out window preparation", FeedbackRegression.DropWindowIsPreparedBeforeShown);
                 Run("Tabs and creation UI", () => FeedbackRegression.TabsAndLauncher(root));
                 Run("Terminal scrollbar", () => FeedbackRegression.Scrollbar(root));
                 Run("Terminal close stress", () => FeedbackRegression.CloseStress(root));
@@ -1456,6 +1459,44 @@ Write-Output 'DESKMELD_COPY_TEST'
         }
     }
 
+    private static void TabClickFocusesTerminal()
+    {
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, NewRoot("tab-terminal-focus"));
+        var shell = Path.Combine(Environment.GetEnvironmentVariable("ProgramFiles") ?? "", "PowerShell", "7", "pwsh.exe");
+        if (!File.Exists(shell)) shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var command = "\"" + shell + "\" -NoLogo -NoProfile -Command \"Start-Sleep -Seconds 30\"";
+        using (var form = new MainForm { WindowState = FormWindowState.Normal, Size = new Size(900, 600), TopMost = true })
+        {
+            form.Show(); form.Activate(); NativeMethods.SetForegroundWindow(form.Handle); Pump(200);
+            var workspaces = (List<Workspace>)typeof(MainForm).GetField("workspaces", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+            var workspace = workspaces[0];
+            var previous = workspace.Panes[0] as BrowserLauncherTile;
+            var terminal = new TerminalTile(root, command);
+            workspace.ReplacePane(previous, terminal);
+            workspace.Launchers.Remove(previous); previous.Dispose();
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            while (!terminal.Session.TermProcIsStarted && started.ElapsedMilliseconds < 12000) { Application.DoEvents(); Thread.Sleep(20); }
+            Check(terminal.Session.TermProcIsStarted, "Terminal starts before the tab-focus regression");
+            Invoke(form, "AddWorkspace", "second tab");
+            Pump(200);
+            var second = workspaces.Last();
+            second.Launchers[0].FocusBrowser(); Pump(100);
+            var strip = (FlowLayoutPanel)typeof(MainForm).GetField("tabButtons", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+            var button = strip.Controls.Cast<Control>().Single(control => control.Tag == workspace).Controls.OfType<WorkspaceTabButton>().Single();
+            form.Activate(); NativeMethods.SetForegroundWindow(form.Handle);
+            button.PerformClick();
+            var focus = System.Diagnostics.Stopwatch.StartNew();
+            do
+            {
+                Application.DoEvents(); Thread.Sleep(20);
+                if (NativeMethods.GetForegroundWindow() == form.Handle && terminal.HasTerminalKeyboardFocus) break;
+            } while (focus.ElapsedMilliseconds < 4000);
+            Check(NativeMethods.GetForegroundWindow() == form.Handle && terminal.HasTerminalKeyboardFocus,
+                "Clicking a PowerShell/WSL tab moves keyboard focus into the terminal without an extra pane click");
+            form.Close(); Pump(100);
+        }
+    }
+
     private static void MaximizedWindowRestoresForDrag()
     {
         var directory = NewRoot("maximized-window-drag");
@@ -1530,7 +1571,9 @@ Write-Output 'DESKMELD_COPY_TEST'
             runtime.CompleteWorkspaceDrop(new WorkspaceDropRequest(first, second, workspace, secondWorkspaces.Count));
             Application.DoEvents();
             Check(secondWorkspaces.Contains(workspace) && workspace.Launchers.Contains(loadingLauncher) && loadingLauncher.Busy,
-                "A busy launcher can move to the target window without losing its loading state");
+                "A busy launcher can move to the target window without losing its loading state; first=" + firstWorkspaces.Contains(workspace) +
+                ", second=" + secondWorkspaces.Contains(workspace) + ", launchers=" + workspace.Launchers.Count +
+                ", busy=" + loadingLauncher.Busy + ", error=" + runtime.LastDropError);
             loadingLauncher.SetError("moved");
             Check(!firstWorkspaces.Contains(workspace) && secondWorkspaces.Contains(workspace),
                 "A workspace transfers between top-level windows without rebuilding it");
