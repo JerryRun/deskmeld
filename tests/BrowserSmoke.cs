@@ -19,6 +19,7 @@ using System.Xml.Serialization;
 internal static class BrowserSmoke
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder title, int length);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     public static void Run(string root, bool restoreOnly = false)
     {
@@ -98,7 +99,12 @@ internal static class BrowserSmoke
         using (var file = File.Create(Path.Combine(directory, "workspaces.xml")))
             new XmlSerializer(typeof(List<WorkspaceBookmark>)).Serialize(file, favorites);
 
-        var profile = Path.Combine(directory, "profile"); Directory.CreateDirectory(profile);
+        var profile = Path.Combine(directory, "profile");
+        var preferences = Path.Combine(profile, "Default");
+        Directory.CreateDirectory(preferences);
+        // An earlier browser session can leave a normal window mostly off-screen.
+        File.WriteAllText(Path.Combine(preferences, "Preferences"),
+            "{\"browser\":{\"window_placement\":{\"left\":-840,\"top\":-620,\"right\":60,\"bottom\":40,\"maximized\":false}}}");
         using (var process = Launch(executable, profile, BrowserLaunch.BuildArguments(kind, url + "/normal", false)))
         {
             Cdp cdp = null;
@@ -125,10 +131,11 @@ internal static class BrowserSmoke
                     {
                         WaitUntil(() => workspaces.Sum(workspace => workspace.Tiles.Count) == 4, 45000, kind + ": favorites did not finish opening");
                         if (!workspaces[0].Visible || workspaces[1].Visible) throw new Exception(kind + ": startup did not select the first favorite");
-                        Pump(500);
-                        if (!workspaces[0].Text.StartsWith("DeskMeld test " + routes[0]) ||
-                            !workspaces[1].Text.StartsWith("DeskMeld test " + routes[3]))
-                            throw new Exception(kind + ": browser tabs did not adopt page titles: " + workspaces[0].Text + " | " + workspaces[1].Text);
+                        WaitUntil(() => workspaces.All(workspace =>
+                        {
+                            var active = workspace.ActivePane as BrowserTile;
+                            return active != null && workspace.Text.StartsWith("DeskMeld test " + new Uri(active.Url).AbsolutePath.Trim('/'));
+                        }), 8000, kind + ": browser tabs did not adopt the active panes' page titles");
                         var expectedIcon = kind == "chrome" ? WorkspaceTabIcon.Chrome : WorkspaceTabIcon.Edge;
                         var expectedPrivateIcon = kind == "chrome" ? WorkspaceTabIcon.ChromePrivate : WorkspaceTabIcon.EdgePrivate;
                         if (workspaces[0].TabIcon != expectedIcon || workspaces[1].TabIcon != expectedPrivateIcon)
@@ -150,6 +157,21 @@ internal static class BrowserSmoke
                             if (index < 3 && !NativeMethods.IsChild(tiles[index].Handle, windows[index])) throw new Exception(kind + ": browser is outside the active tab");
                         }
                         if (NativeMethods.GetAncestor(decoy, 2) != decoy) throw new Exception(kind + ": captured an unrelated browser window");
+                        var sourcePage = Attach(cdp, url + "/" + routes[0]);
+                        Evaluate(cdp, sourcePage, "var link = document.createElement('a'); link.href='/restore-desktop'; link.target='_blank'; document.body.append(link); link.click();", true);
+                        var desktopWindow = FindWindow("DeskMeld test restore-desktop");
+                        WaitUntil(() =>
+                        {
+                            NativeMethods.NativeRect rect;
+                            int cloaked;
+                            if (NativeMethods.GetAncestor(desktopWindow, 2) != desktopWindow || !NativeMethods.IsWindowVisible(desktopWindow) ||
+                                DwmGetWindowAttribute(desktopWindow, 14, out cloaked, sizeof(int)) != 0 || cloaked != 0 ||
+                                !NativeMethods.GetWindowRect(desktopWindow, out rect)) return false;
+                            var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+                            var visible = Rectangle.Intersect(bounds, Screen.FromRectangle(bounds).WorkingArea);
+                            return visible.Width >= 400 && visible.Height >= 300 &&
+                                visible.Width >= bounds.Width * 3 / 4 && visible.Height >= bounds.Height * 3 / 4;
+                        }, 5000, kind + ": the desktop browser opened with only part of its window visible");
                         if (NativeMethods.IsWindowVisible(windows[3])) throw new Exception(kind + ": browser on inactive tab is visible");
                         typeof(MainForm).GetMethod("SelectWorkspace", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new[] { workspaces[1] });
                         Pump(300);
@@ -157,7 +179,8 @@ internal static class BrowserSmoke
                             NativeMethods.IsWindowVisible(windows[0])) throw new Exception(kind + ": browser visibility did not follow tab switch");
                         var privatePage = Attach(cdp, url + "/restore-private");
                         if (Evaluate(cdp, privatePage, "document.cookie").Contains("deskmeld=normal")) throw new Exception(kind + ": restored private pane reused normal cookies");
-                        Console.WriteLine("PASS " + kind + " warm startup, competing window, saved layout, tab visibility and private pane");
+                        CheckMixedPaneTitles(form, workspaces[1], tiles[3], cdp, privatePage);
+                        Console.WriteLine("PASS " + kind + " warm startup, independent window visibility, saved layout, tab visibility and private pane");
                     }
                     finally { form.Close(); }
                 }
@@ -170,6 +193,61 @@ internal static class BrowserSmoke
             }
         }
     }
+
+    private static void CheckMixedPaneTitles(MainForm form, Workspace workspace, BrowserTile browser, Cdp cdp, string page)
+    {
+        typeof(MainForm).GetMethod("AddPowerShell", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
+        var terminal = workspace.Panes.OfType<TerminalTile>().Single();
+        workspace.ActivePane = browser;
+        WaitUntil(() => workspace.Text.StartsWith("DeskMeld test restore-private"), 5000, "The active browser takes the mixed tab title");
+        workspace.ActivePane = terminal;
+        WaitUntil(() => workspace.Text == terminal.TabTitle, 5000, "The active PowerShell takes the mixed tab title");
+        Evaluate(cdp, page, "document.title='Background browser title'");
+        Pump(400);
+        if (workspace.Text != terminal.TabTitle) throw new Exception("The background browser replaced the terminal title");
+        workspace.ActivePane = browser;
+        WaitUntil(() => workspace.Text.StartsWith("Background browser title"), 5000, "Switching back restores the web title");
+        workspace.TitleLocked = true;
+        workspace.Text = "Renamed tab";
+        workspace.ActivePane = terminal;
+        Pump(400);
+        workspace.ActivePane = browser;
+        Pump(400);
+        if (workspace.Text != "Renamed tab") throw new Exception("Switching panes replaced the manual title");
+
+        CheckCopyLink(form, workspace, browser, terminal, cdp, page);
+    }
+
+    private static void CheckCopyLink(MainForm form, Workspace workspace, BrowserTile browser, TerminalTile terminal, Cdp cdp, string page)
+    {
+        var tabs = (FlowLayoutPanel)typeof(MainForm).GetField("tabButtons", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+        var holder = tabs.Controls.Cast<Control>().Single(control => control.Tag == workspace);
+        var menu = holder.ContextMenuStrip;
+        var copy = menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "复制链接");
+        workspace.ActivePane = terminal;
+        menu.Show(holder, new Point(0, holder.Height));
+        if (copy.Visible) throw new Exception("Copy link is visible while the terminal is active");
+        menu.Close();
+
+        workspace.ActivePane = browser;
+        var url = new UriBuilder(browser.Url) { Query = "copied=1", Fragment = "current" }.Uri.AbsoluteUri;
+        Evaluate(cdp, page, "history.pushState(null, '', " + Json.Serialize(url) + "); document.title='Current link';");
+        WaitUntil(() => browser.GetCurrentPageUrl() == url, 5000, browser.BrowserKind + ": the current page address is unavailable after navigation");
+        var previous = Clipboard.GetDataObject();
+        try
+        {
+            menu.Show(holder, new Point(0, holder.Height));
+            if (!copy.Visible) throw new Exception("Copy link is missing for the active web pane");
+            copy.PerformClick();
+            WaitUntil(() => Clipboard.ContainsText() && Clipboard.GetText() == url, 5000, browser.BrowserKind + ": the menu did not copy the current page address");
+        }
+        finally
+        {
+            menu.Close();
+            if (previous == null) Clipboard.Clear(); else Clipboard.SetDataObject(previous, true);
+        }
+    }
+
     private static void CheckAbandonedLaunch(string kind, string executable, string profile, string url, string directory)
     {
         var settings = Path.Combine(directory, "late-launch");
@@ -191,12 +269,6 @@ internal static class BrowserSmoke
                 {
                     lateWindow = LookupWindow(marker);
                     if (lateWindow == IntPtr.Zero) Thread.Sleep(25);
-                }
-                if (lateWindow != IntPtr.Zero)
-                {
-                    NativeMethods.NativeRect bounds;
-                    if (NativeMethods.GetWindowRect(lateWindow, out bounds) && (bounds.Right - bounds.Left >= 600 || bounds.Bottom - bounds.Top >= 400))
-                        throw new Exception(kind + ": transitional window started at a full window size");
                 }
             };
             launchDelay.Start();
@@ -309,9 +381,9 @@ internal static class BrowserSmoke
         WaitUntil(() => Evaluate(cdp, session, "document.readyState") == "complete" && Evaluate(cdp, session, "Boolean(document.querySelector('textarea'))") == "True", 10000, "Page did not finish loading");
         return session;
     }
-    private static string Evaluate(Cdp cdp, string session, string expression)
+    private static string Evaluate(Cdp cdp, string session, string expression, bool userGesture = false)
     {
-        var result = cdp.Call("Runtime.evaluate", new Dictionary<string, object> { { "expression", expression }, { "returnByValue", true } }, session);
+        var result = cdp.Call("Runtime.evaluate", new Dictionary<string, object> { { "expression", expression }, { "returnByValue", true }, { "userGesture", userGesture } }, session);
         if (result.ContainsKey("exceptionDetails")) throw new Exception(Json.Serialize(result["exceptionDetails"]));
         var value = (Dictionary<string, object>)result["result"];
         return value.ContainsKey("value") ? Convert.ToString(value["value"]) : "";

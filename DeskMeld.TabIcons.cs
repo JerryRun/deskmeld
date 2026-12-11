@@ -63,7 +63,9 @@ internal static class WorkspaceTabIconRenderer
                     var points = new PointF[subpath.Length / 2];
                     for (var index = 0; index < points.Length; index++)
                         points[index] = new PointF(x + subpath[2 * index] * scale, y + subpath[2 * index + 1] * scale);
+                    path.StartFigure();
                     path.AddBeziers(points);
+                    path.CloseFigure();
                 }
                 // The stroke is centred on the outline, so filling afterwards keeps its outer half.
                 if (!shape.Outline.IsEmpty)

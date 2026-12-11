@@ -27,7 +27,7 @@ Windows Terminal 的嵌入式控件仍在演进，因此采用固定版本，并
 | Edge | [Remix Icon](https://remixicon.com) `edge-new-fill` | Apache 2.0 |
 | Chrome | [SVG Logos](https://github.com/gilbarbara/logos) `chrome` | CC0 1.0 |
 | PowerShell | [Devicon](https://devicon.dev) `powershell` | MIT |
-| WSL（彩色 Linux 企鹅） | [SVG Logos](https://github.com/gilbarbara/logos) `linux-tux` | CC0 1.0 |
+| WSL（Linux 企鹅） | [Material Design Icons](https://pictogrammers.com/library/mdi/) `linux` | Apache 2.0 |
 | Floe（终端窗口与 `>_` 提示符，表示历史 SSH 会话） | [Remix Icon](https://remixicon.com) `terminal-box-fill` | Apache 2.0 |
 | 隐私模式网页的挂锁角标 | [Remix Icon](https://remixicon.com) `lock-2-fill` | Apache 2.0 |
 | 管理员 PowerShell 的盾牌角标 | [Remix Icon](https://remixicon.com) `shield-check-fill` | Apache 2.0 |

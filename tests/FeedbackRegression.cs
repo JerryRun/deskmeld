@@ -4,7 +4,11 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -42,6 +46,121 @@ internal static class FeedbackRegression
         {
             using (var graphics = Graphics.FromImage(bitmap)) graphics.CopyFromScreen(form.Location, Point.Empty, form.Size);
             bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "screenshots", name));
+        }
+    }
+
+    public static void ApprovalGateway(string root)
+    {
+        using (var settings = new AgentGatewaySettingsDialog("http://localhost:1234", "test-token"))
+        {
+            settings.Show();
+            var token = Field<TextBox>(settings, "token");
+            var reveal = token.Parent.Controls.OfType<Button>().Single();
+            Check(token.UseSystemPasswordChar && token.Right < reveal.Left, "The masked token has room for its reveal button");
+            reveal.PerformClick();
+            Check(!token.UseSystemPasswordChar && settings.Token == "test-token", "The eye reveals the existing token");
+            reveal.PerformClick();
+            Check(token.UseSystemPasswordChar, "The eye hides the token again");
+        }
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var sockets = 0;
+        var closeFirst = new TaskCompletionSource<bool>();
+        var stop = new TaskCompletionSource<bool>();
+        var server = Task.Run(async () =>
+        {
+            var connections = new List<Task>();
+            while (true)
+            {
+                TcpClient client;
+                try { client = await listener.AcceptTcpClientAsync(); }
+                catch (ObjectDisposedException) { break; }
+                catch (SocketException) { if (stop.Task.IsCompleted) break; throw; }
+                connections.Add(ServeApprovalConnection(client, () => Interlocked.Increment(ref sockets), closeFirst.Task, stop.Task));
+            }
+            await Task.WhenAll(connections);
+        });
+        try
+        {
+            var address = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port;
+            using (var service = new AgentApprovalService())
+            using (var dropdown = new AgentApprovalDropdown(service, () => false))
+            {
+                service.Changed += dropdown.RefreshItems;
+                dropdown.Show();
+                var dot = Field<ApprovalConnectionDot>(dropdown, "connectionDot");
+                var title = Field<Label>(dropdown, "countLabel");
+                Check(title.Parent.Controls.OfType<Button>().Single().AccessibleName == "网关设置", "The header has no manual connection controls");
+                Check(dot.Left > title.Right && !dot.Connected, "The red connection dot is visible next to the approvals title");
+                service.Configure(address, "test-token");
+                Until(() => dot.Connected, 5000, "A live WebSocket turns the dot green");
+                closeFirst.SetResult(true);
+                Until(() => !dot.Connected, 5000, "A dropped WebSocket turns the dot red");
+                Until(() => dot.Connected && Volatile.Read(ref sockets) == 2, 5000, "A dropped WebSocket reconnects automatically");
+                service.Changed -= dropdown.RefreshItems;
+            }
+            ApprovalButtonToggle(root, address);
+        }
+        finally { stop.SetResult(true); listener.Stop(); server.GetAwaiter().GetResult(); }
+    }
+
+    private static void ApprovalButtonToggle(string root, string address)
+    {
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Public | BindingFlags.Static).SetValue(null, root);
+        using (var form = new MainForm())
+        {
+            form.Runtime.AgentApprovals.Configure(address, "test-token");
+            form.Show();
+            var button = Field<ApprovalIndicatorButton>(form, "approvalButton");
+            foreach (var state in new[] { FormWindowState.Maximized, FormWindowState.Normal })
+            {
+                form.WindowState = state;
+                Pump(50);
+                button.PerformClick();
+                var dropdown = Field<AgentApprovalDropdown>(form, "approvalDropdown");
+                Check(dropdown.Visible && dropdown.Owner == form && form.WindowState == state, "First approval click opens its list without changing the window state");
+                button.PerformClick();
+                Pump(50);
+                var current = Field<AgentApprovalDropdown>(form, "approvalDropdown");
+                Check(dropdown.IsDisposed && (current == null || !current.Visible) && form.Visible && form.WindowState == state,
+                    "Repeating the approval click dismisses the list and keeps the owner visible in its original state");
+            }
+            form.Close();
+        }
+    }
+
+    private static async Task ServeApprovalConnection(TcpClient client, Func<int> countSocket, Task closeFirst, Task stop)
+    {
+        using (client)
+        using (var stream = client.GetStream())
+        using (var reader = new StreamReader(stream, Encoding.ASCII))
+        {
+            string key = null;
+            string line;
+            while (!String.IsNullOrEmpty(line = await reader.ReadLineAsync()))
+            {
+                const string header = "Sec-WebSocket-Key:";
+                if (line.StartsWith(header, StringComparison.OrdinalIgnoreCase)) key = line.Substring(header.Length).Trim();
+            }
+            if (key == null)
+            {
+                var response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}");
+                await stream.WriteAsync(response, 0, response.Length);
+                return;
+            }
+            var number = countSocket();
+            string accept;
+            using (var sha = SHA1.Create())
+                accept = Convert.ToBase64String(sha.ComputeHash(Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+            var upgrade = Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
+            await stream.WriteAsync(upgrade, 0, upgrade.Length);
+            if (number == 1 && await Task.WhenAny(closeFirst, stop) == closeFirst)
+            {
+                var frame = new byte[] { 0x88, 2, 3, 232 };
+                await stream.WriteAsync(frame, 0, frame.Length);
+            }
+            else await stop;
         }
     }
     public static void Borders()

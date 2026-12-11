@@ -94,10 +94,16 @@ internal static class DeskMeldTests
                 Run("Browser startup restore", () => BrowserSmoke.Run(NewRoot("restore-browser"), true));
                 return 0;
             }
+            if (args.Contains("--gateway"))
+            {
+                Run("Approval gateway connection, token visibility and repeated clicks", () => FeedbackRegression.ApprovalGateway(NewRoot("approvals-popup")));
+                return 0;
+            }
             if (args.Contains("--menus"))
             {
                 Run("Independent favorite and startup options", MainWindow);
                 Run("Editing a command shortcut", CommandShortcut);
+                Run("Title bar clicks and dragging", TitleBarClicks);
                 Console.WriteLine("PASS: " + assertions + " assertions");
                 return 0;
             }
@@ -1516,6 +1522,47 @@ Write-Output 'DESKMELD_COPY_TEST'
         }
     }
 
+    private static void TitleBarClicks()
+    {
+        typeof(AppConfiguration).GetField("DirectoryPath", BindingFlags.Static | BindingFlags.Public).SetValue(null, NewRoot("title-bar-clicks"));
+        using (var form = new MainForm { TopMost = true })
+        {
+            form.Show(); form.Activate(); NativeMethods.SetForegroundWindow(form.Handle); Pump(200);
+            var captions = ((Control)typeof(MainForm).GetField("maximizeButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form)).Parent;
+            ClickTitleBar(captions, 1);
+            Check(form.WindowState == FormWindowState.Maximized, "Single click keeps the window maximized");
+            Pump(SystemInformation.DoubleClickTime + 50);
+            ClickTitleBar(captions, 2);
+            Check(form.WindowState == FormWindowState.Normal, "Double click restores the window once");
+            Pump(SystemInformation.DoubleClickTime + 50);
+            ClickTitleBar(captions, 1);
+            Check(form.WindowState == FormWindowState.Normal, "Single click keeps the window restored");
+            Pump(SystemInformation.DoubleClickTime + 50);
+            ClickTitleBar(captions, 2);
+            Check(form.WindowState == FormWindowState.Maximized, "Double click maximizes the restored window");
+            Pump(SystemInformation.DoubleClickTime + 50);
+            var point = new Point(24, captions.Height / 2);
+            var coordinates = new IntPtr(point.X | (point.Y << 16));
+            NativeMethods.SendMessage(captions.Handle, 0x0201, new IntPtr(1), coordinates);
+            typeof(Control).GetMethod("OnMouseMove", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(captions, new object[] { new MouseEventArgs(MouseButtons.Left, 0, point.X + 1, point.Y, 0) });
+            Check(form.WindowState == FormWindowState.Maximized, "Movement inside the drag threshold does not restore the window");
+            NativeMethods.SendMessage(captions.Handle, 0x0202, IntPtr.Zero, coordinates);
+            form.Close();
+        }
+        MaximizedWindowRestoresForDrag();
+    }
+
+    private static void ClickTitleBar(Control captions, int count)
+    {
+        var coordinates = new IntPtr(24 | (captions.Height / 2 << 16));
+        for (var i = 0; i < count; i++)
+        {
+            NativeMethods.SendMessage(captions.Handle, i == 0 ? 0x0201u : 0x0203u, new IntPtr(1), coordinates);
+            NativeMethods.SendMessage(captions.Handle, 0x0202, IntPtr.Zero, coordinates);
+        }
+    }
+
     private static void MultiWindow()
     {
         var directory = NewRoot("multi-window");
@@ -1622,6 +1669,7 @@ Write-Output 'DESKMELD_COPY_TEST'
             form.WindowState = FormWindowState.Normal; form.Size = new Size(1100, 700); form.Show(); Application.DoEvents();
             var tabStrip = (FlowLayoutPanel)tabsField.GetValue(form);
             Check(tabStrip.FlowDirection == FlowDirection.LeftToRight, "Old vertical settings have no effect");
+            Check(tabStrip.Controls[0].Width == 240, "A workspace tab uses the wider default when space is available");
             var firstTabButton = tabStrip.Controls[0].Controls.OfType<WorkspaceTabButton>().First();
             Check(firstTabButton.IconKind == WorkspaceTabIcon.Edge, "The rendered tab button receives the Edge icon kind");
             using (var renderedTab = new Bitmap(firstTabButton.Width, firstTabButton.Height))

@@ -47,7 +47,7 @@ internal static class BrowserLaunch
 {
     public static string BuildArguments(string browser, string url, bool privateMode)
     {
-        return (privateMode ? (browser == "chrome" ? "--incognito " : "--inprivate ") : "") + "--app=\"" + url.Replace("\"", "") + "\" --window-position=-32000,-32000 --window-size=160,120";
+        return (privateMode ? (browser == "chrome" ? "--incognito " : "--inprivate ") : "") + "--app=\"" + url.Replace("\"", "") + "\"";
     }
 }
 
@@ -114,7 +114,12 @@ internal static class NativeMethods
     public const long WS_VISIBLE = 0x10000000L;
     public const long WS_CLIPSIBLINGS = 0x04000000L;
     public const long WS_CLIPCHILDREN = 0x02000000L;
+    public const long WS_MINIMIZE = 0x20000000L;
+    public const long WS_MAXIMIZE = 0x01000000L;
+    public const long WS_THICKFRAME = 0x00040000L;
+    public const long WS_MAXIMIZEBOX = 0x00010000L;
     public const long WS_EX_NOACTIVATE = 0x08000000L;
+    public const long WS_EX_TOOLWINDOW = 0x00000080L;
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_FRAMECHANGED = 0x0020;
@@ -155,6 +160,7 @@ internal static class NativeMethods
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(NativePoint point);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr handle, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr handle, uint command);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string module);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr state);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumChildWindowsProc callback, IntPtr state);
@@ -189,7 +195,9 @@ internal sealed class BrowserTile : Panel
     private readonly IntPtr browser;
     private readonly IntPtr originalStyle;
     private readonly IntPtr originalExtendedStyle;
+    private readonly Rectangle originalBounds;
     private readonly uint processId;
+    internal uint ProcessId { get { return processId; } }
     private readonly bool chromiumFrame;
     private uint attachedThreadId;
     private uint inputThreadId;
@@ -204,6 +212,8 @@ internal sealed class BrowserTile : Panel
     public BrowserTile(IntPtr browserHandle, string browserKind, string url, bool privateMode)
     {
         browser = browserHandle; BrowserKind = browserKind; Url = url; PrivateMode = privateMode; originalStyle = NativeMethods.GetStyle(browserHandle); originalExtendedStyle = NativeMethods.GetExtendedStyle(browserHandle); NativeMethods.GetWindowThreadProcessId(browserHandle, out processId); Dock = DockStyle.None; Margin = new Padding(0); Padding = new Padding(0); BorderStyle = BorderStyle.None; BackColor = Color.Black;
+        NativeMethods.NativeRect bounds;
+        if (NativeMethods.GetWindowRect(browserHandle, out bounds)) originalBounds = Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
         var windowClass = new StringBuilder(128); NativeMethods.GetClassName(browser, windowClass, windowClass.Capacity); chromiumFrame = windowClass.ToString() == "Chrome_WidgetWin_1";
         ProcessMemoryPressure.RegisterPanel();
         Controls.Add(browserViewport); browserViewport.Resize += delegate { ResizeBrowser(); };
@@ -294,6 +304,23 @@ internal sealed class BrowserTile : Panel
         NativeMethods.AttachThreadInput(inputThreadId, attachedThreadId, false); attachedThreadId = 0; inputThreadId = 0;
     }
     public bool BrowserAlive { get { uint currentProcess; return NativeMethods.IsWindow(browser) && NativeMethods.GetWindowThreadProcessId(browser, out currentProcess) != 0 && currentProcess == processId; } }
+
+    internal string GetCurrentPageUrl()
+    {
+        if (!BrowserAlive) return null;
+        try
+        {
+            var root = AutomationElement.FromHandle(browser);
+            var document = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document));
+            object pattern;
+            if (document == null || !document.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) return null;
+            var url = ((ValuePattern)pattern).Current.Value;
+            Uri address;
+            return Uri.TryCreate(url, UriKind.Absolute, out address) && (address.Scheme == Uri.UriSchemeHttp || address.Scheme == Uri.UriSchemeHttps) ? url : null;
+        }
+        catch (Exception error) { Trace.WriteLine(error); return null; }
+    }
+
     private void ResizeBrowser()
     {
         if (!BrowserMounted) return;
@@ -472,7 +499,14 @@ internal sealed class BrowserTile : Panel
         HideBrowser(); ReleaseInputQueue(); NativeMethods.SetParent(browser, IntPtr.Zero);
         NativeMethods.SetExtendedStyle(browser, originalExtendedStyle);
         NativeMethods.SetStyle(browser, new IntPtr(originalStyle.ToInt64() & ~NativeMethods.WS_VISIBLE));
-        NativeMethods.SetWindowPos(browser, IntPtr.Zero, -32000, -32000, 800, 600, 0x0034);
+        var bounds = originalBounds;
+        if (bounds.Width <= 0 || bounds.Height <= 0 || !Screen.AllScreens.Any(screen => screen.WorkingArea.IntersectsWith(bounds)))
+        {
+            var area = Screen.FromControl(this).WorkingArea;
+            bounds = new Rectangle(area.Left, area.Top, Math.Min(800, area.Width), Math.Min(600, area.Height));
+        }
+        NativeMethods.SetWindowPos(browser, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED);
         HideBrowser(); NativeMethods.PostMessage(browser, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
     }
     protected override void Dispose(bool disposing)
@@ -489,18 +523,27 @@ internal sealed class BrowserTile : Panel
 internal sealed class RoundedInput : Panel
 {
     private readonly Control input;
-    public RoundedInput(Control control)
+    private readonly Button trailingButton;
+    public RoundedInput(Control control, Button trailingButton = null)
     {
-        input = control; BackColor = Color.FromArgb(38, 38, 38); Margin = new Padding(0, 0, 0, 6); Dock = DockStyle.Fill;
+        input = control; this.trailingButton = trailingButton;
+        BackColor = Color.FromArgb(38, 38, 38); Margin = new Padding(0, 0, 0, 6); Dock = DockStyle.Fill;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
         input.BackColor = BackColor; input.ForeColor = Color.White; Controls.Add(input);
+        if (trailingButton != null) Controls.Add(trailingButton);
         input.GotFocus += delegate { Invalidate(); }; input.LostFocus += delegate { Invalidate(); };
         MouseDown += delegate { input.Focus(); };
     }
     protected override void OnLayout(LayoutEventArgs args)
     {
         base.OnLayout(args);
-        if (input != null) input.SetBounds(10, Math.Max(2, (ClientSize.Height - input.PreferredSize.Height) / 2), Math.Max(1, ClientSize.Width - 20), input.PreferredSize.Height);
+        var right = ClientSize.Width - 10;
+        if (trailingButton != null)
+        {
+            trailingButton.Location = new Point(ClientSize.Width - trailingButton.Width - 4, (ClientSize.Height - trailingButton.Height) / 2);
+            right = trailingButton.Left - 4;
+        }
+        if (input != null) input.SetBounds(10, Math.Max(2, (ClientSize.Height - input.PreferredSize.Height) / 2), Math.Max(1, right - 10), input.PreferredSize.Height);
     }
     protected override void OnPaint(PaintEventArgs args)
     {
@@ -938,18 +981,18 @@ internal sealed class WorkspaceTabButton : Button
         e.Graphics.Clear(pressed ? FlatAppearance.MouseDownBackColor : hovered ? FlatAppearance.MouseOverBackColor : BackColor);
         var bounds = new Rectangle(Padding.Left, Padding.Top, Math.Max(0, Width - Padding.Horizontal), Math.Max(0, Height - Padding.Vertical));
         var textBounds = bounds;
-        if (IconKind != WorkspaceTabIcon.None && bounds.Width >= 24 && bounds.Height >= 16)
+        var showBell = ShowAttention && bounds.Width >= 16 && bounds.Height >= 16;
+        if (IconKind != WorkspaceTabIcon.None && bounds.Width >= (showBell ? 34 : 24) && bounds.Height >= 16)
         {
             var iconBounds = new Rectangle(bounds.Left, bounds.Top + Math.Max(0, (bounds.Height - 16) / 2), 16, 16);
             WorkspaceTabIconRenderer.Draw(e.Graphics, IconKind, iconBounds);
-            textBounds.X += 21;
-            textBounds.Width = Math.Max(0, textBounds.Width - 21);
+            var iconSpace = showBell ? 18 : 21;
+            textBounds.X += iconSpace;
+            textBounds.Width -= iconSpace;
         }
-        // The message bell sits in front of the title, like the terminal/type icon.
-        if (ShowAttention && bounds.Width >= 24)
+        if (showBell)
         {
-            // A little breathing room between the tab type icon and the bell.
-            var bell = new Rectangle(textBounds.Left + 4, textBounds.Top + Math.Max(0, (textBounds.Height - 12) / 2), 12, 12);
+            var bell = new Rectangle(textBounds.Left, textBounds.Top + (textBounds.Height - 16) / 2, 16, 16);
             WorkspaceTabIconRenderer.DrawBell(e.Graphics, bell);
             var textX = bell.Right + 4;
             textBounds.Width = Math.Max(0, textBounds.Right - textX);
@@ -989,7 +1032,9 @@ internal sealed class MainForm : Form
     private Button maximizeButton;
     private ApprovalIndicatorButton approvalButton;
     private AgentApprovalDropdown approvalDropdown;
-    private int lastHeaderClickTick;
+    private Control headerDragSource;
+    private Point headerPressPoint;
+    private int? lastHeaderClickTick;
     private Point lastHeaderClickPoint;
     private Icon appIcon;
     private bool broadcasting;
@@ -1177,11 +1222,9 @@ internal sealed class MainForm : Form
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = BackColor };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 242));
         tabButtons.Dock = DockStyle.None; tabButtons.Margin = Padding.Empty; tabButtons.Padding = new Padding(8, 0, 0, 0); tabButtons.WrapContents = false; tabButtons.AutoScroll = false; tabButtons.BackColor = BackColor;
-        tabButtons.MouseDown += HeaderMouseDown;
         headerTabsHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-        headerTabsHost.MouseDown += HeaderMouseDown;
         tabViewport = new Panel { Dock = DockStyle.None, Margin = Padding.Empty, BackColor = BackColor };
-        tabViewport.MouseDown += HeaderMouseDown; tabViewport.Controls.Add(tabButtons); headerTabsHost.Controls.Add(tabViewport);
+        tabViewport.Controls.Add(tabButtons); headerTabsHost.Controls.Add(tabViewport);
         tabBackward = MakeButton("‹"); tabBackward.Font = new Font("Segoe UI", 16); tabBackward.Width = 22; tabBackward.Height = 32; tabBackward.TabStop = false; tabBackward.Visible = false;
         tabForward = MakeButton("›"); tabForward.Font = new Font("Segoe UI", 16); tabForward.Width = 22; tabForward.Height = 32; tabForward.TabStop = false; tabForward.Visible = false;
         tabBackward.AccessibleName = "向左滚动工作区标签"; tabForward.AccessibleName = "向右滚动工作区标签";
@@ -1200,12 +1243,17 @@ internal sealed class MainForm : Form
         tabButtons.SizeChanged += delegate { UpdateTabWidths(); };
         // Leave a wider draggable strip between workspace actions and window controls.
         var captions = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(58, 0, 0, 0), WrapContents = false };
-        captions.MouseDown += HeaderMouseDown; captions.DoubleClick += delegate { ToggleMaximize(); };
+        foreach (var area in new Control[] { header, headerTabsHost, tabViewport, tabButtons, tabActions, captions })
+        {
+            area.MouseDown += HeaderMouseDown;
+            area.MouseMove += HeaderMouseMove;
+            area.MouseUp += delegate { headerDragSource = null; };
+            area.MouseCaptureChanged += delegate { if (headerDragSource == area && !area.Capture) headerDragSource = null; };
+        }
         approvalButton = new ApprovalIndicatorButton(); approvalButton.Click += delegate { ShowAgentApprovals(); }; tooltips.SetToolTip(approvalButton, "Agent 审批"); approvalButton.AccessibleName = "Agent 审批"; captions.Controls.Add(approvalButton);
         var minimize = MakeCaption("\uE921", "最小化"); minimize.Click += delegate { WindowState = FormWindowState.Minimized; }; captions.Controls.Add(minimize);
         maximizeButton = MakeCaption("\uE922", "最大化 / 还原"); maximizeButton.Click += delegate { ToggleMaximize(); }; captions.Controls.Add(maximizeButton);
         Resize += delegate { maximizeButton.Text = WindowState == FormWindowState.Maximized ? "\uE923" : "\uE922"; SetIcon(maximizeButton, 10); };
-        header.DoubleClick += delegate { ToggleMaximize(); }; captions.DoubleClick += delegate { ToggleMaximize(); };
         var close = MakeCaption("\uE8BB", "关闭"); close.Click += delegate { Close(); }; close.FlatAppearance.MouseOverBackColor = Color.FromArgb(196, 43, 28); captions.Controls.Add(close); header.Controls.Add(captions, 1, 0);
         root.Controls.Add(header, 0, 0);
         var body = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -1243,15 +1291,20 @@ internal sealed class MainForm : Form
 
     private void ShowAgentApprovals()
     {
+        if (approvalDropdown != null && !approvalDropdown.IsDisposed)
+        {
+            var wasVisible = approvalDropdown.Visible;
+            approvalDropdown.Close();
+            if (wasVisible) return;
+        }
         if (!runtime.AgentApprovals.Configured && !ShowGatewaySettings()) return;
-        if (approvalDropdown != null && !approvalDropdown.IsDisposed) approvalDropdown.Close();
-        approvalDropdown = new AgentApprovalDropdown(runtime.AgentApprovals, ShowGatewaySettings);
-        approvalDropdown.Show(this);
+        approvalDropdown = new AgentApprovalDropdown(runtime.AgentApprovals, ShowGatewaySettings, approvalButton);
         var point = approvalButton.PointToScreen(new Point(approvalButton.Width - approvalDropdown.Width, approvalButton.Height + 6));
         var area = Screen.FromControl(this).WorkingArea;
         point.X = Math.Max(area.Left, Math.Min(area.Right - approvalDropdown.Width, point.X));
         point.Y = Math.Max(area.Top, Math.Min(area.Bottom - approvalDropdown.Height, point.Y));
         approvalDropdown.Location = point;
+        approvalDropdown.Show(this);
     }
 
     private bool ShowGatewaySettings()
@@ -1298,11 +1351,40 @@ internal sealed class MainForm : Form
     private void HeaderMouseDown(object sender, MouseEventArgs args)
     {
         if (args.Button != MouseButtons.Left) return;
-        var now = Environment.TickCount; var delta = unchecked(now - lastHeaderClickTick);
-        var doubleClick = delta >= 0 && delta <= SystemInformation.DoubleClickTime && Math.Abs(args.X - lastHeaderClickPoint.X) <= SystemInformation.DoubleClickSize.Width && Math.Abs(args.Y - lastHeaderClickPoint.Y) <= SystemInformation.DoubleClickSize.Height;
-        lastHeaderClickTick = now; lastHeaderClickPoint = args.Location;
-        if (doubleClick) { lastHeaderClickTick = 0; ToggleMaximize(); return; }
-        DragHeader(sender, args);
+        var area = (Control)sender;
+        var point = area.PointToScreen(args.Location);
+        var now = Environment.TickCount;
+        var elapsed = lastHeaderClickTick.HasValue ? unchecked(now - lastHeaderClickTick.Value) : -1;
+        var distance = SystemInformation.DoubleClickSize;
+        if (elapsed >= 0 && elapsed <= SystemInformation.DoubleClickTime &&
+            Math.Abs(point.X - lastHeaderClickPoint.X) <= distance.Width / 2 &&
+            Math.Abs(point.Y - lastHeaderClickPoint.Y) <= distance.Height / 2)
+        {
+            lastHeaderClickTick = null;
+            headerDragSource = null;
+            ToggleMaximize();
+            return;
+        }
+        lastHeaderClickTick = now;
+        lastHeaderClickPoint = point;
+        headerDragSource = area;
+        headerPressPoint = point;
+    }
+
+    private void HeaderMouseMove(object sender, MouseEventArgs args)
+    {
+        if (headerDragSource != sender || (args.Button & MouseButtons.Left) == 0) return;
+        var point = headerDragSource.PointToScreen(args.Location);
+        var threshold = SystemInformation.DragSize;
+        if (Math.Abs(point.X - headerPressPoint.X) <= threshold.Width / 2 &&
+            Math.Abs(point.Y - headerPressPoint.Y) <= threshold.Height / 2) return;
+
+        headerDragSource = null;
+        lastHeaderClickTick = null;
+        if (WindowState == FormWindowState.Maximized) PrepareWindowForDrag(point);
+        NativeMethods.ReleaseCapture();
+        var coordinates = unchecked((point.X & 0xffff) | (point.Y << 16));
+        NativeMethods.SendMessage(Handle, 0x00A1, new IntPtr(2), new IntPtr(coordinates));
     }
     private Workspace CurrentWorkspace() { return selectedWorkspace; }
     private Workspace CreateWorkspace(string name, bool select = true)
@@ -1453,7 +1535,8 @@ internal sealed class MainForm : Form
         }
     }
     private bool updatingTabWidths;
-    private int tabItemWidth = 180;
+    private const int DefaultTabWidth = 240;
+    private int tabItemWidth = DefaultTabWidth;
     private void ScrollTabs(int direction)
     {
         int step = Math.Max(96, tabViewport.ClientSize.Width - 64);
@@ -1468,11 +1551,11 @@ internal sealed class MainForm : Form
             int count = workspaces.Count;
             const int actionsWidth = 60;
             int hostWidth = Math.Max(0, headerTabsHost.ClientSize.Width);
-            int naturalWidth = 8 + count * (180 + 2);
+            int naturalWidth = 8 + count * (DefaultTabWidth + 2);
             bool actionsFollowTabs = naturalWidth + actionsWidth <= hostWidth;
             int viewport = actionsFollowTabs ? naturalWidth : Math.Max(0, hostWidth - actionsWidth);
-            int fitted = count == 0 ? 180 : Math.Max(1, (viewport - 8) / count - 2);
-            tabItemWidth = fitted >= 68 ? Math.Min(180, fitted) : 68;
+            int fitted = count == 0 ? DefaultTabWidth : (viewport - 8) / count - 2;
+            tabItemWidth = Math.Max(68, Math.Min(DefaultTabWidth, fitted));
             int contentWidth = 8 + count * (tabItemWidth + 2);
             bool overflow = contentWidth > viewport;
             int buttonWidth = overflow ? 22 : 0;
@@ -1499,7 +1582,7 @@ internal sealed class MainForm : Form
                 var title = holder.Controls.OfType<Button>().FirstOrDefault(button => button.AccessibleName != "关闭标签页");
                 if (title != null) title.Padding = new Padding(tabItemWidth < 88 ? 4 : 8, 0, 4, 0);
                 var close = holder.Controls.OfType<Button>().FirstOrDefault(button => button.AccessibleName == "关闭标签页");
-                if (close != null) { close.Width = 24; close.Visible = true; }
+                if (close != null) close.Visible = true;
             }
             tabButtons.ResumeLayout(true);
         }
@@ -1576,8 +1659,11 @@ internal sealed class MainForm : Form
         };
         button.QueryContinueDrag += delegate(object sender, QueryContinueDragEventArgs args) { if (args.EscapePressed || args.Action == DragAction.Cancel) tabDragCanceled = true; };
         var close = MakeTabButton("\uE8BB", item == selectedWorkspace); SetIcon(close, 10); close.Dock = DockStyle.Right; close.Width = 24; close.Click += delegate { CloseWorkspace(item); }; tooltips.SetToolTip(close, "关闭标签页"); close.AccessibleName = "关闭标签页";
+        close.Padding = new Padding(0, 0, 6, 0);
         var menu = new ContextMenuStrip { Renderer = new TabMenuRenderer(), Font = Font, Padding = new Padding(0, 6, 0, 6), ImageScalingSize = new Size(16, 16) };
         var paneInfo = new ToolStripMenuItem("当前窗格") { Enabled = false, AutoSize = true, Padding = new Padding(0, 10, 0, 10) }; menu.Items.Add(paneInfo);
+        var copyLink = MakeTabMenuItem("复制链接", "\uE71B", delegate { CopyWebPaneLink(item); });
+        menu.Items.Add(copyLink);
         menu.Items.Add(MakeTabMenuItem("重命名", "\uE8AC", delegate { RenameWorkspace(item); }));
         var saveFavorite = MakeTabMenuItem("收藏标签页", "\uE734", delegate { SetWorkspaceFavorite(item, true); });
         var removeFavorite = MakeTabMenuItem("取消收藏", null, delegate { SetWorkspaceFavorite(item, false); });
@@ -1614,6 +1700,7 @@ internal sealed class MainForm : Form
             openOnStartup.Enabled = saved;
             openOnStartup.Checked = saved && bookmark.OpenOnStartup;
             var browser = item.ActivePane as BrowserTile;
+            copyLink.Visible = browser != null && browser.BrowserAlive;
             paneInfo.Text = browser != null ? (browser.BrowserKind == "chrome" ? "Chrome" : "Edge") + (browser.PrivateMode ? " · 隐私模式" : " · 普通模式") : item.ActivePane is TerminalTile ? ((TerminalTile)item.ActivePane).DisplayName + " 终端" : "待创建窗格";
             var activeLauncher = item.ActivePane as BrowserLauncherTile;
             closePane.Enabled = item.Panes.Count > 0 && (activeLauncher == null || !activeLauncher.Busy);
@@ -1627,6 +1714,29 @@ internal sealed class MainForm : Form
         holder.Controls.Add(button); holder.Controls.Add(close); holder.Controls.SetChildIndex(button, 0);
         ConfigureTabDropTarget(holder); ConfigureTabDropTarget(button); ConfigureTabDropTarget(close);
         return holder;
+    }
+
+    private async void CopyWebPaneLink(Workspace workspace)
+    {
+        var browser = workspace.ActivePane as BrowserTile;
+        if (browser == null || !browser.BrowserAlive) return;
+        browser.ReleaseInputQueue();
+        var url = await Task.Run(() => browser.GetCurrentPageUrl()).ConfigureAwait(false);
+        try
+        {
+            BeginInvoke((Action)delegate
+            {
+                if (closing || IsDisposed || browser.IsDisposed) return;
+                if (url == null)
+                {
+                    MessageBox.Show(this, "无法读取当前网页链接。", "DeskMeld", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                try { Clipboard.SetDataObject(url, true, 5, 40); }
+                catch (ExternalException) { MessageBox.Show(this, "无法写入剪贴板，请重试。", "DeskMeld", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            });
+        }
+        catch (InvalidOperationException) { }
     }
 
     private void UpdateTabHolder(Control holder, Workspace item)
@@ -1908,7 +2018,7 @@ internal sealed class MainForm : Form
     {
         if (workspace == null || workspace.IsDisposed || workspace.TitleLocked) return;
         var pane = workspace.ActivePane;
-        var browser = pane as BrowserTile ?? (workspace.Tiles.Count == 1 ? workspace.Tiles[0] : null);
+        var browser = pane as BrowserTile;
         if (browser != null && browser.BrowserAlive)
         {
             SetWorkspaceIcon(workspace, BrowserIcon(browser.BrowserKind, browser.PrivateMode));
@@ -1978,14 +2088,9 @@ internal sealed class MainForm : Form
         foreach (var workspace in workspaces.ToArray())
         {
             if (workspace.IsDisposed) continue;
-            var browser = workspace.Tiles.FirstOrDefault(tile => tile.NativeHandle == window);
-            if (browser == null) continue;
-            if (!workspace.TitleLocked && (workspace.ActivePane == browser || workspace.Tiles.Count == 1))
-            {
-                var title = CleanBrowserTitle(WindowTitle(window));
-                if (!String.IsNullOrWhiteSpace(title) && !title.StartsWith("DeskMeld-", StringComparison.Ordinal))
-                    SetWorkspaceDisplayTitle(workspace, title);
-            }
+            var browser = workspace.ActivePane as BrowserTile;
+            if (browser == null || browser.NativeHandle != window) continue;
+            UpdateWorkspaceAutoTitle(workspace);
             return;
         }
     }
@@ -2347,7 +2452,7 @@ internal sealed class MainForm : Form
         using (Process.Start(new ProcessStartInfo
         {
             FileName = BrowserPath(processName), Arguments = arguments,
-            UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden
+            UseShellExecute = true
         })) { }
     }
 
@@ -2390,15 +2495,19 @@ internal sealed class MainForm : Form
     internal void HandleBrowserWindowEvent(IntPtr hook, uint eventId, IntPtr window, int objectId, int childId, uint thread, uint time)
     {
         if (closing || IsDisposed || Disposing) return;
-        if ((eventId == 0x8002 || eventId == 0x800C) && objectId == 0 && childId == 0 && pendingBrowserWindows.Count != 0)
+        if ((eventId == 0x8002 || eventId == 0x800C) && objectId == 0 && childId == 0)
         {
-            var title = WindowTitle(window);
-            foreach (var pending in pendingBrowserWindows)
+            if (pendingBrowserWindows.Count != 0)
             {
-                if (!pending.Key.MatchesWindowTitle(title) || !IsBrowserLaunchWindow(window, pending.Value)) continue;
-                NativeMethods.CloakWindow(window, true);
-                break;
+                var title = WindowTitle(window);
+                foreach (var pending in pendingBrowserWindows)
+                {
+                    if (!pending.Key.MatchesWindowTitle(title) || !IsBrowserLaunchWindow(window, pending.Value)) continue;
+                    NativeMethods.CloakWindow(window, true);
+                    return;
+                }
             }
+            if (eventId == 0x8002) RestoreDesktopBrowserBounds(window);
             UpdateBrowserWorkspaceTitle(window);
             return;
         }
@@ -2413,6 +2522,42 @@ internal sealed class MainForm : Form
             }
             return;
         }
+    }
+
+    private void RestoreDesktopBrowserBounds(IntPtr window)
+    {
+        if (!NativeMethods.IsWindowVisible(window) || NativeMethods.GetAncestor(window, 2) != window ||
+            NativeMethods.GetWindow(window, 4) != IntPtr.Zero) return; // GW_OWNER
+        uint process;
+        if (NativeMethods.GetWindowThreadProcessId(window, out process) == 0) return;
+        var tile = workspaces.SelectMany(workspace => workspace.Tiles)
+            .FirstOrDefault(item => item.ProcessId == process && item.BrowserMounted);
+        if (tile == null || pendingBrowserWindows.ContainsValue(tile.BrowserKind)) return;
+
+        var windowClass = new StringBuilder(32);
+        NativeMethods.GetClassName(window, windowClass, windowClass.Capacity);
+        if (windowClass.ToString() != "Chrome_WidgetWin_1") return;
+        var style = NativeMethods.GetStyle(window).ToInt64();
+        const long resizable = NativeMethods.WS_THICKFRAME | NativeMethods.WS_MAXIMIZEBOX;
+        if ((style & resizable) != resizable || (style & (NativeMethods.WS_CHILD | NativeMethods.WS_MINIMIZE | NativeMethods.WS_MAXIMIZE)) != 0 ||
+            (NativeMethods.GetExtendedStyle(window).ToInt64() & (NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE)) != 0) return;
+
+        NativeMethods.NativeRect rect;
+        if (!NativeMethods.GetWindowRect(window, out rect)) return;
+        var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        var area = Screen.FromRectangle(bounds).WorkingArea;
+        var visible = Rectangle.Intersect(area, bounds);
+        var tiny = bounds.Width < Math.Min(280, area.Width / 2) && bounds.Height < Math.Min(200, area.Height / 2);
+        // Chromium can restore a saved desktop window with only a narrow strip on screen.
+        if (!tiny && visible.Width >= Math.Min(bounds.Width, area.Width) / 3 &&
+            visible.Height >= Math.Min(bounds.Height, area.Height) / 3) return;
+
+        var width = Math.Min(area.Width, tiny ? 1000 : bounds.Width);
+        var height = Math.Min(area.Height, tiny ? 700 : bounds.Height);
+        var left = tiny ? area.Left + (area.Width - width) / 2 : Math.Max(area.Left, Math.Min(bounds.Left, area.Right - width));
+        var top = tiny ? area.Top + (area.Height - height) / 2 : Math.Max(area.Top, Math.Min(bounds.Top, area.Bottom - height));
+        NativeMethods.SetWindowPos(window, IntPtr.Zero, left, top, width, height, NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOZORDER);
     }
     private void RemoveTile(BrowserTile tile)
     {
@@ -2908,14 +3053,6 @@ internal sealed class MainForm : Form
     }
 
     private void ToggleMaximize() { WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized; }
-    private void DragHeader(object sender, MouseEventArgs e)
-    {
-        if (e.Button != MouseButtons.Left) return;
-        if (WindowState == FormWindowState.Maximized) PrepareWindowForDrag(Cursor.Position);
-        NativeMethods.ReleaseCapture();
-        NativeMethods.SendMessage(Handle, 0x00A1, new IntPtr(2), IntPtr.Zero);
-    }
-
     private void PrepareWindowForDrag(Point screenPoint)
     {
         var maximizedBounds = Bounds;

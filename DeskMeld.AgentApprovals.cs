@@ -41,11 +41,9 @@ internal sealed class AgentApprovalService : IDisposable
     private readonly SynchronizationContext context;
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
     private readonly object gate = new object();
-    private readonly CancellationTokenSource stop = new CancellationTokenSource();
     private readonly List<AgentApproval> approvals = new List<AgentApproval>();
-    private ClientWebSocket socket;
-    private Task worker;
     private CancellationTokenSource workerStop;
+    private bool disposed;
     private string endpoint = "";
     private string token = "";
     private string connectionStatus = "未连接";
@@ -64,8 +62,6 @@ internal sealed class AgentApprovalService : IDisposable
     }
     internal bool Configured { get { lock (gate) return !String.IsNullOrWhiteSpace(endpoint) && !String.IsNullOrWhiteSpace(token); } }
     internal string ConnectionStatus { get { lock (gate) return connectionStatus; } }
-    internal bool IsConnected { get { lock (gate) return connectionStatus == "已连接"; } }
-    internal bool HasConnectionFailure { get { lock (gate) return connectionStatus == "连接失败"; } }
 
     internal AgentApprovalService()
     {
@@ -77,17 +73,19 @@ internal sealed class AgentApprovalService : IDisposable
         Uri uri;
         if (!TryEndpoint(newEndpoint, out uri)) throw new InvalidOperationException("请输入完整 HTTP 或 HTTPS 网关地址");
         if (String.IsNullOrWhiteSpace(newToken)) throw new InvalidOperationException("请输入网关设备令牌");
-        lock (gate) { endpoint = uri.ToString().TrimEnd('/'); token = (newToken ?? "").Trim(); }
-        SetConnectionStatus("正在连接");
-        Restart();
+        lock (gate)
+        {
+            StopWorker();
+            endpoint = uri.ToString().TrimEnd('/'); token = newToken.Trim();
+            StartWorker();
+        }
+        NotifyChanged();
     }
 
     internal void ClearConfiguration()
     {
-        lock (gate) { endpoint = token = ""; }
-        SetConnectionStatus("未连接");
-        StopWorker();
-        ReplaceApprovals(new List<AgentApproval>());
+        lock (gate) { StopWorker(); endpoint = token = ""; }
+        NotifyChanged();
     }
 
     internal void LoadConfiguration(IEnumerable<string> values)
@@ -118,18 +116,48 @@ internal sealed class AgentApprovalService : IDisposable
     {
         lock (gate)
         {
-            if (worker != null || !Configured) return;
-            workerStop = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-            var currentGeneration = ++workerGeneration;
-            worker = Task.Run(() => RunAsync(workerStop.Token, currentGeneration));
+            if (disposed || workerStop != null || !Configured) return;
+            StartWorker();
         }
+        NotifyChanged();
+    }
+
+    private void StartWorker()
+    {
+        if (disposed) return;
+        var cancellation = new CancellationTokenSource();
+        workerStop = cancellation;
+        connectionStatus = "正在连接";
+        var address = endpoint;
+        var credential = token;
+        var generation = ++workerGeneration;
+        Task.Run(() => RunAsync(address, credential, cancellation.Token, generation)).ContinueWith(task =>
+        {
+            if (task.IsFaulted) TraceError(task.Exception);
+            lock (gate)
+            {
+                if (workerStop == cancellation) workerStop = null;
+                cancellation.Dispose();
+            }
+        }, TaskScheduler.Default);
+    }
+
+    private void StopWorker()
+    {
+        var cancellation = workerStop;
+        workerStop = null;
+        ++workerGeneration;
+        connectionStatus = "未连接";
+        approvals.Clear();
+        if (cancellation != null) cancellation.Cancel();
     }
 
     internal async Task RespondAsync(AgentApproval approval, Dictionary<string, object> body)
     {
         if (approval == null) return;
         string address, credential;
-        lock (gate) { address = endpoint; credential = token; }
+        int generation;
+        lock (gate) { address = endpoint; credential = token; generation = workerGeneration; }
         if (String.IsNullOrWhiteSpace(address) || String.IsNullOrWhiteSpace(credential)) throw new InvalidOperationException("尚未配置网关");
         var request = (HttpWebRequest)WebRequest.Create(address + "/v1/approvals/" + Uri.EscapeDataString(approval.Id) + "/respond");
         request.Method = "POST"; request.ContentType = "application/json"; request.Timeout = 15000;
@@ -139,46 +167,60 @@ internal sealed class AgentApprovalService : IDisposable
         using (var stream = await request.GetRequestStreamAsync()) await stream.WriteAsync(bytes, 0, bytes.Length);
         using (var response = (HttpWebResponse)await request.GetResponseAsync())
         using (var reader = new StreamReader(response.GetResponseStream())) await reader.ReadToEndAsync();
-        Remove(approval.Id);
+        UpdateFromWorker(generation, () => approvals.RemoveAll(item => item.Id == approval.Id));
     }
 
-    private async Task RunAsync(CancellationToken cancellation, int currentGeneration)
+    private async Task RunAsync(string address, string credential, CancellationToken cancellation, int generation)
     {
-        try { await RefreshAsync(cancellation); } catch (Exception error) { SetConnectionStatus("连接失败"); TraceError(error); }
-        while (!cancellation.IsCancellationRequested && Configured)
+        try
         {
-            try
+            while (!cancellation.IsCancellationRequested)
             {
-                await SubscribeAsync(cancellation);
-                if (!cancellation.IsCancellationRequested) SetConnectionStatus("连接已断开，正在重连");
+                try { await RefreshAsync(address, credential, cancellation, generation); }
+                catch (Exception error)
+                {
+                    if (cancellation.IsCancellationRequested) break;
+                    UpdateFromWorker(generation, () => connectionStatus = "连接失败");
+                    TraceError(error);
+                }
+                try
+                {
+                    await SubscribeAsync(address, credential, cancellation, generation);
+                    UpdateFromWorker(generation, () => connectionStatus = "连接已断开，正在重连");
+                }
+                catch (Exception error)
+                {
+                    if (cancellation.IsCancellationRequested) break;
+                    UpdateFromWorker(generation, () => connectionStatus = "连接失败，正在重连");
+                    TraceError(error);
+                }
+                await Task.Delay(1500, cancellation);
             }
-            catch (Exception error) { if (!cancellation.IsCancellationRequested) SetConnectionStatus("连接失败"); TraceError(error); }
-            if (!cancellation.IsCancellationRequested) try { await Task.Delay(1500, cancellation); } catch (TaskCanceledException) { }
-            if (!cancellation.IsCancellationRequested) try { await RefreshAsync(cancellation); } catch (Exception error) { TraceError(error); }
         }
-        lock (gate) { if (workerGeneration == currentGeneration) { worker = null; workerStop = null; } }
+        catch (OperationCanceledException) { if (!cancellation.IsCancellationRequested) throw; }
     }
 
-    private async Task RefreshAsync(CancellationToken cancellation)
+    private async Task RefreshAsync(string address, string credential, CancellationToken cancellation, int generation)
     {
-        var result = await GetAsync("/v1/approvals?includeClaude=1", cancellation);
+        var result = await GetAsync(address, credential, "/v1/approvals?includeClaude=1", cancellation);
         var next = new List<AgentApproval>();
         object data; if (result.TryGetValue("data", out data))
             foreach (var item in AgentApproval.Objects(data)) { var approval = new AgentApproval(item); if (approval.IsSupported) next.Add(approval); }
-        ReplaceApprovals(next);
+        UpdateFromWorker(generation, () => ReplaceApprovals(next));
     }
 
-    private async Task SubscribeAsync(CancellationToken cancellation)
+    private async Task SubscribeAsync(string address, string credential, CancellationToken cancellation, int generation)
     {
-        string address, credential;
-        lock (gate) { address = endpoint; credential = token; }
         var uri = new Uri(address.Replace("https://", "wss://").Replace("http://", "ws://") + "/v1/ws?includeClaude=1");
         using (var client = new ClientWebSocket())
         {
             client.Options.SetRequestHeader("Authorization", "Bearer " + credential);
-            await client.ConnectAsync(uri, cancellation);
-            lock (gate) { socket = client; }
-            SetConnectionStatus("已连接");
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+            {
+                timeout.CancelAfter(15000);
+                await client.ConnectAsync(uri, timeout.Token);
+            }
+            UpdateFromWorker(generation, () => connectionStatus = "已连接");
             var buffer = new byte[64 * 1024];
             while (client.State == WebSocketState.Open && !cancellation.IsCancellationRequested)
             {
@@ -191,23 +233,27 @@ internal sealed class AgentApprovalService : IDisposable
                         if (received.MessageType == WebSocketMessageType.Close) return;
                         output.Write(buffer, 0, received.Count);
                     } while (!received.EndOfMessage);
-                    ApplyMessage(Encoding.UTF8.GetString(output.ToArray()));
+                    ApplyMessage(generation, Encoding.UTF8.GetString(output.ToArray()));
                 }
             }
         }
-        lock (gate) { socket = null; }
     }
 
-    private async Task<Dictionary<string, object>> GetAsync(string path, CancellationToken cancellation)
+    private async Task<Dictionary<string, object>> GetAsync(string address, string credential, string path, CancellationToken cancellation)
     {
-        string address, credential; lock (gate) { address = endpoint; credential = token; }
-        var request = (HttpWebRequest)WebRequest.Create(address + path); request.Method = "GET"; request.Timeout = 15000;
+        var request = (HttpWebRequest)WebRequest.Create(address + path); request.Method = "GET";
         request.Headers[HttpRequestHeader.Authorization] = "Bearer " + credential;
-        using (var response = (HttpWebResponse)await request.GetResponseAsync())
-        using (var reader = new StreamReader(response.GetResponseStream())) return json.DeserializeObject(await reader.ReadToEndAsync()) as Dictionary<string, object> ?? new Dictionary<string, object>();
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+        {
+            timeout.CancelAfter(15000);
+            using (timeout.Token.Register(request.Abort))
+            using (var response = (HttpWebResponse)await request.GetResponseAsync())
+            using (var reader = new StreamReader(response.GetResponseStream()))
+                return json.DeserializeObject(await reader.ReadToEndAsync()) as Dictionary<string, object> ?? new Dictionary<string, object>();
+        }
     }
 
-    private void ApplyMessage(string text)
+    private void ApplyMessage(int generation, string text)
     {
         Dictionary<string, object> packet;
         try { packet = json.DeserializeObject(text) as Dictionary<string, object>; } catch { return; }
@@ -217,62 +263,62 @@ internal sealed class AgentApprovalService : IDisposable
         {
             var snapshot = data as Dictionary<string, object>; var next = new List<AgentApproval>();
             if (snapshot != null && snapshot.TryGetValue("approvals", out data)) foreach (var item in AgentApproval.Objects(data)) { var approval = new AgentApproval(item); if (approval.IsSupported) next.Add(approval); }
-            ReplaceApprovals(next); return;
+            UpdateFromWorker(generation, () => ReplaceApprovals(next));
+            return;
         }
         var eventObject = packet.ContainsKey("event") ? packet["event"] as Dictionary<string, object> : packet;
         if (eventObject == null) return;
         var method = Convert.ToString(eventObject.ContainsKey("method") ? eventObject["method"] : "");
         var eventData = eventObject.ContainsKey("data") ? eventObject["data"] as Dictionary<string, object> : null;
         if (eventData == null) return;
-        if (method == "gateway/approval/requested") { var approval = new AgentApproval(eventData); if (approval.IsSupported) Add(approval); }
+        if (method == "gateway/approval/requested")
+        {
+            var approval = new AgentApproval(eventData);
+            if (!approval.IsSupported) return;
+            UpdateFromWorker(generation, () => { approvals.RemoveAll(item => item.Id == approval.Id); approvals.Add(approval); });
+        }
         else if (method == "gateway/approval/responded" || method == "gateway/approval/resolved")
         {
-            object id; if (eventData.TryGetValue("id", out id)) Remove(Convert.ToString(id));
+            object id;
+            if (eventData.TryGetValue("id", out id)) UpdateFromWorker(generation, () => approvals.RemoveAll(item => item.Id == Convert.ToString(id)));
         }
         else if (method == "serverRequest/resolved")
         {
-            object requestId; if (eventData.TryGetValue("requestId", out requestId)) RemoveByRequestId(Convert.ToString(requestId));
+            object requestId;
+            if (eventData.TryGetValue("requestId", out requestId)) UpdateFromWorker(generation, () => approvals.RemoveAll(item => item.Value("requestId") == Convert.ToString(requestId)));
         }
         else if (method == "turn/completed" || method == "thread/closed")
         {
             var threadId = Convert.ToString(eventObject.ContainsKey("threadId") ? eventObject["threadId"] : "");
             var turnId = Convert.ToString(eventObject.ContainsKey("turnId") ? eventObject["turnId"] : "");
-            lock (gate) approvals.RemoveAll(item => item.ThreadId == threadId && (method == "thread/closed" || String.IsNullOrEmpty(turnId) || item.Value("turnId") == turnId));
-            NotifyChanged();
+            UpdateFromWorker(generation, () => approvals.RemoveAll(item => item.ThreadId == threadId && (method == "thread/closed" || String.IsNullOrEmpty(turnId) || item.Value("turnId") == turnId)));
         }
-        else if (method == "gateway/codex/disconnected") ReplaceApprovals(new List<AgentApproval>());
+        else if (method == "gateway/codex/disconnected") UpdateFromWorker(generation, approvals.Clear);
     }
 
-    private void Add(AgentApproval approval) { lock (gate) { approvals.RemoveAll(item => item.Id == approval.Id); approvals.Add(approval); } NotifyChanged(); }
-    private void Remove(string id) { lock (gate) { approvals.RemoveAll(item => item.Id == id); } NotifyChanged(); }
-    private void RemoveByRequestId(string id) { lock (gate) { approvals.RemoveAll(item => item.Value("requestId") == id); } NotifyChanged(); }
-    private void ReplaceApprovals(List<AgentApproval> next) { lock (gate) { approvals.Clear(); approvals.AddRange(next); } NotifyChanged(); }
-    private void SetConnectionStatus(string value) { lock (gate) connectionStatus = value; NotifyChanged(); }
+    private void ReplaceApprovals(List<AgentApproval> next) { approvals.Clear(); approvals.AddRange(next); }
+    private void UpdateFromWorker(int generation, Action update)
+    {
+        lock (gate)
+        {
+            if (workerGeneration != generation) return;
+            update();
+        }
+        NotifyChanged();
+    }
     private void NotifyChanged()
     {
         var handler = Changed; if (handler == null) return;
         if (context != null) context.Post(delegate { handler(); }, null); else handler();
     }
 
-    private void Restart() { StopWorker(); Start(); }
-    private void StopWorker()
-    {
-        Task current; CancellationTokenSource cancellation;
-        lock (gate) { current = worker; cancellation = workerStop; }
-        if (current == null) return;
-        if (cancellation != null) cancellation.Cancel();
-        try { if (socket != null) socket.Abort(); } catch { }
-        try { current.Wait(1000); } catch { }
-        lock (gate) { if (worker == current) { worker = null; workerStop = null; } }
-        if (cancellation != null) cancellation.Dispose();
-    }
     private static bool TryEndpoint(string value, out Uri uri)
     {
         uri = null; if (!Uri.TryCreate((value ?? "").Trim(), UriKind.Absolute, out uri)) return false;
         return (uri.Scheme == "http" || uri.Scheme == "https") && String.IsNullOrEmpty(uri.Query) && String.IsNullOrEmpty(uri.Fragment) && String.IsNullOrEmpty(uri.UserInfo) && (uri.AbsolutePath == "/" || uri.AbsolutePath == "");
     }
     private static void TraceError(Exception error) { System.Diagnostics.Trace.WriteLine(error); }
-    public void Dispose() { stop.Cancel(); StopWorker(); stop.Dispose(); }
+    public void Dispose() { lock (gate) { disposed = true; StopWorker(); } }
 }
 
 internal sealed class ApprovalIndicatorButton : Button
@@ -328,7 +374,36 @@ internal sealed class AgentGatewaySettingsDialog : Form
         card.Controls.Add(endpointInput);
         card.Controls.Add(new Label { Text = "设备令牌", Location = new Point(24, 194), Size = new Size(440, 22), Font = new Font(Font.FontFamily, 10), ForeColor = Color.FromArgb(211, 215, 221) });
         token = new TextBox { Text = credential, BorderStyle = BorderStyle.None, Font = new Font(Font.FontFamily, 11), UseSystemPasswordChar = true, AccessibleName = "设备令牌" };
-        var tokenInput = new RoundedInput(token) { Dock = DockStyle.None, Bounds = new Rectangle(24, 217, 452, 38), BackColor = Color.FromArgb(38, 38, 38), Margin = Padding.Empty };
+        var reveal = new Button { Size = new Size(32, 28), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(38, 38, 38), ForeColor = Color.Gainsboro, AccessibleName = "显示设备令牌", UseVisualStyleBackColor = false };
+        reveal.FlatAppearance.BorderSize = 0;
+        var tokenTip = new ToolTip();
+        tokenTip.SetToolTip(reveal, reveal.AccessibleName);
+        Disposed += delegate { tokenTip.Dispose(); };
+        reveal.Click += delegate
+        {
+            var start = token.SelectionStart;
+            var length = token.SelectionLength;
+            token.UseSystemPasswordChar = !token.UseSystemPasswordChar;
+            token.Select(start, length);
+            reveal.AccessibleName = token.UseSystemPasswordChar ? "显示设备令牌" : "隐藏设备令牌";
+            tokenTip.SetToolTip(reveal, reveal.AccessibleName);
+            reveal.Invalidate();
+        };
+        reveal.Paint += delegate(object sender, PaintEventArgs args)
+        {
+            args.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var eye = new System.Drawing.Drawing2D.GraphicsPath())
+            using (var pen = new Pen(reveal.ForeColor, 1.5f))
+            {
+                eye.AddBezier(7, 14, 12, 7, 20, 7, 25, 14);
+                eye.AddBezier(25, 14, 20, 21, 12, 21, 7, 14);
+                eye.CloseFigure();
+                args.Graphics.DrawPath(pen, eye);
+                args.Graphics.DrawEllipse(pen, 13, 11, 6, 6);
+                if (!token.UseSystemPasswordChar) args.Graphics.DrawLine(pen, 8, 22, 24, 6);
+            }
+        };
+        var tokenInput = new RoundedInput(token, reveal) { Dock = DockStyle.None, Bounds = new Rectangle(24, 217, 452, 38), BackColor = Color.FromArgb(38, 38, 38), Margin = Padding.Empty };
         card.Controls.Add(tokenInput);
         var cancel = new RoundedActionButton { Text = "取消", Bounds = new Rectangle(282, 294, 92, 36), CornerRadius = 7, FillColor = Color.FromArgb(48, 48, 48), HoverColor = Color.FromArgb(62, 62, 62), DisabledColor = Color.FromArgb(40, 40, 40), TextColor = Color.Gainsboro, Font = new Font(Font.FontFamily, 10), DialogResult = DialogResult.Cancel };
         var save = new RoundedActionButton { Text = "连接", Bounds = new Rectangle(384, 294, 92, 36), CornerRadius = 7, FillColor = Color.FromArgb(101, 177, 232), HoverColor = Color.FromArgb(129, 195, 241), DisabledColor = Color.FromArgb(57, 65, 73), TextColor = Color.FromArgb(13, 23, 30), Font = new Font(Font.FontFamily, 10), DialogResult = DialogResult.OK };
@@ -351,6 +426,7 @@ internal sealed class AgentApprovalDropdown : Form, IMessageFilter
 {
     private readonly AgentApprovalService service;
     private readonly Func<bool> showSettings;
+    private readonly Control anchor;
     private readonly FlowLayoutPanel list;
     private readonly Panel listViewport;
     private readonly ApprovalCodeScrollBar listScrollBar;
@@ -359,20 +435,20 @@ internal sealed class AgentApprovalDropdown : Form, IMessageFilter
     private readonly HashSet<string> sendingApprovals = new HashSet<string>();
     private readonly Label countLabel;
     private readonly ApprovalConnectionDot connectionDot;
+    private readonly ToolTip tooltips;
     private readonly RoundedCard shell;
     private bool hasDisplayedApproval;
-    internal AgentApprovalDropdown(AgentApprovalService service, Func<bool> showSettings)
+    internal AgentApprovalDropdown(AgentApprovalService service, Func<bool> showSettings, Control anchor = null)
     {
-        this.service = service; this.showSettings = showSettings;
+        this.service = service; this.showSettings = showSettings; this.anchor = anchor;
         Text = "Agent 审批"; ClientSize = new Size(460, 560); StartPosition = FormStartPosition.Manual;
-        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; ShowIcon = false; AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; ShowIcon = false; MinimizeBox = false; MaximizeBox = false; AutoScaleMode = AutoScaleMode.None;
         BackColor = Color.FromArgb(16, 16, 16); ForeColor = Color.Gainsboro; Font = new Font("Segoe UI", 9);
         shell = new RoundedCard { Bounds = ClientRectangle, BackColor = Color.FromArgb(30, 30, 30), BorderColor = Color.FromArgb(70, 70, 70), Radius = 10 };
         Controls.Add(shell);
-        countLabel = new Label { Text = "待审批列表", Location = new Point(18, 15), Size = new Size(350, 24), Font = new Font(Font, FontStyle.Bold), ForeColor = Color.White };
-        connectionDot = new ApprovalConnectionDot { Location = new Point(385, 19), Size = new Size(12, 12) };
-        var tooltips = new ToolTip();
-        tooltips.SetToolTip(connectionDot, "网关连接状态");
+        countLabel = new Label { Text = "待审批列表", Location = new Point(18, 18), AutoSize = true, Font = new Font(Font, FontStyle.Bold), ForeColor = Color.White };
+        connectionDot = new ApprovalConnectionDot { Size = new Size(14, 14) };
+        tooltips = new ToolTip();
         var settings = new Button { Text = "\uE713", Location = new Point(410, 10), Size = new Size(34, 32), FlatStyle = FlatStyle.Flat, BackColor = shell.BackColor, ForeColor = Color.Gainsboro, Font = new Font("Segoe MDL2 Assets", 12), AccessibleName = "网关设置", TabStop = false };
         tooltips.SetToolTip(settings, "网关设置");
         Disposed += delegate { tooltips.Dispose(); };
@@ -390,9 +466,22 @@ internal sealed class AgentApprovalDropdown : Form, IMessageFilter
         shell.Controls.Add(countLabel); shell.Controls.Add(connectionDot); shell.Controls.Add(settings); shell.Controls.Add(listViewport); shell.Controls.Add(listScrollBar);
         Resize += delegate { LayoutPopup(); UpdateRoundedRegion(); };
         RefreshItems(); UpdateRoundedRegion();
-        Deactivate += delegate { if (Visible) Close(); };
+        Deactivate += delegate
+        {
+            if (!Visible || !IsHandleCreated) return;
+            BeginInvoke((Action)CloseAfterDeactivation);
+        };
         Shown += delegate { Application.AddMessageFilter(this); };
         FormClosed += delegate { Application.RemoveMessageFilter(this); };
+    }
+
+    private void CloseAfterDeactivation()
+    {
+        if (IsDisposed || !Visible || ContainsFocus) return;
+        // Activation can return to the owner before the anchor receives its second click.
+        if (anchor != null && anchor.IsHandleCreated && Owner != null && NativeMethods.GetForegroundWindow() == Owner.Handle &&
+            anchor.RectangleToScreen(anchor.ClientRectangle).Contains(Cursor.Position)) return;
+        Close();
     }
 
     public bool PreFilterMessage(ref Message message)
@@ -421,11 +510,11 @@ internal sealed class AgentApprovalDropdown : Form, IMessageFilter
     {
         if (IsDisposed) return;
         var approvals = service.Approvals;
-        countLabel.Text = "待审批列表";
-        var titleWidth = TextRenderer.MeasureText(countLabel.Text, countLabel.Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
-        connectionDot.Location = new Point(countLabel.Left + titleWidth + 8, countLabel.Top + 6);
-        connectionDot.Connected = service.IsConnected;
-        connectionDot.Failed = service.HasConnectionFailure;
+        var status = service.ConnectionStatus;
+        connectionDot.Location = new Point(countLabel.Right + 5, countLabel.Top + (countLabel.Height - connectionDot.Height) / 2);
+        connectionDot.Connected = status == "已连接";
+        connectionDot.AccessibleName = "网关" + status;
+        tooltips.SetToolTip(connectionDot, connectionDot.AccessibleName);
         connectionDot.Invalidate();
         var currentIds = new HashSet<string>(approvals.Select(approval => approval.Id), StringComparer.Ordinal);
         list.SuspendLayout();
@@ -448,13 +537,13 @@ internal sealed class AgentApprovalDropdown : Form, IMessageFilter
         for (var index = 0; index < approvals.Count; index++)
             list.Controls.SetChildIndex(approvalCards[approvals[index].Id], index);
         list.ResumeLayout(true);
-        if (approvals.Count == 0 && approvalCards.Count == 0 && Visible && hasDisplayedApproval)
+        if (approvals.Count == 0 && approvalCards.Count == 0 && Visible && hasDisplayedApproval && connectionDot.Connected)
         {
             hasDisplayedApproval = false;
             Close();
             return;
         }
-        if (approvals.Count > 0) hasDisplayedApproval = true;
+        hasDisplayedApproval = approvals.Count > 0;
         list.PerformLayout();
         LayoutPopup();
     }
@@ -833,7 +922,6 @@ internal sealed class ApprovalCodeScrollBar : Control
 internal sealed class ApprovalConnectionDot : Control
 {
     internal bool Connected;
-    internal bool Failed;
     internal ApprovalConnectionDot()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
@@ -841,7 +929,8 @@ internal sealed class ApprovalConnectionDot : Control
     }
     protected override void OnPaint(PaintEventArgs e)
     {
-        var color = Connected ? Color.FromArgb(67, 196, 112) : Failed ? Color.FromArgb(226, 76, 76) : Color.FromArgb(166, 172, 180);
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        var color = Connected ? Color.FromArgb(67, 196, 112) : Color.FromArgb(226, 76, 76);
         using (var brush = new SolidBrush(color)) e.Graphics.FillEllipse(brush, 2, 2, Math.Max(1, Width - 4), Math.Max(1, Height - 4));
     }
 }

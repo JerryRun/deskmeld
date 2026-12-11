@@ -36,7 +36,7 @@ ICONS = [
     ('ChromePrivate', [CHROME, PRIVATE_BADGE]),
     ('PowerShell', [POWERSHELL]),
     ('PowerShellAdmin', [POWERSHELL, ADMIN_BADGE]),
-    ('Wsl', [('logos-linux-tux.svg', None, None, None)]),
+    ('Wsl', [('mdi-linux.svg', '#F5CC65', None, None)]),
     ('Floe', [('ri-terminal-box-fill.svg', '#35BFA9', None, None)]),
     ('Bell', [('mdi-bell-outline.svg', '#FFFFFF', None, None)]),
     ('AgentApproval', [('ri-shield-check-fill.svg', '#E8EEF4', None, None)]),

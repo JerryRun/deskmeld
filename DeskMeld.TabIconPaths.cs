@@ -122,66 +122,9 @@ internal static class WorkspaceTabIconPaths
     };
     internal static readonly TabIconShape[] Wsl = {
         new TabIconShape(new float[][] {
-            new float[] { 4.051f, 13.516f, 3.334f, 12.486f, 3.195f, 9.128f, 4.868f, 7.062f, 5.695f, 6.072f, 5.91f, 5.383f, 5.973f, 4.451f, 6.02f, 3.392f, 5.227f, 0.237f, 8.213f, 0, 11.241f, -0.243f, 11.073f, 2.744f, 11.056f, 4.324f, 11.044f, 5.655f, 12.034f, 6.414f, 12.717f, 7.456f, 13.973f, 9.366f, 13.869f, 12.654f, 12.48f, 14.437f, 10.72f, 16.665f, 9.215f, 15.698f, 8.213f, 15.779f, 6.338f, 15.889f, 6.274f, 16.885f, 4.051f, 13.516f }
-        }, false, Color.FromArgb(0, 0, 0), Color.Empty, PointF.Empty, PointF.Empty, Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 11.357f, 7.652f, 11.878f, 8.133f, 13.226f, 10.28f, 11.09f, 11.623f, 10.338f, 12.092f, 11.762f, 13.875f, 12.445f, 13.013f, 13.655f, 11.461f, 12.885f, 8.984f, 12.155f, 8.098f, 11.669f, 7.473f, 10.917f, 7.23f, 11.357f, 7.652f }
-        }, false, Color.FromArgb(255, 238, 215), Color.FromArgb(189, 191, 194), new PointF(11.951f, 14.109f), new PointF(12.006f, 9.835f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 9.979f, 1.511f, 9.95f, 2.304f, 9.076f, 2.993f, 8.028f, 3.056f, 6.98f, 3.12f, 6.159f, 2.518f, 6.187f, 1.725f, 6.216f, 0.932f, 7.09f, 0.243f, 8.138f, 0.179f, 9.186f, 0.121f, 10.008f, 0.718f, 9.979f, 1.511f }
-        }, false, Color.FromArgb(204, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(8.25f, 0.249f), new PointF(7.938f, 2.784f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 7.472f, 3.398f, 7.501f, 3.913f, 7.258f, 4.347f, 6.923f, 4.364f, 6.587f, 4.382f, 6.292f, 3.982f, 6.263f, 3.467f, 6.234f, 2.952f, 6.477f, 2.518f, 6.813f, 2.501f, 7.148f, 2.483f, 7.444f, 2.883f, 7.472f, 3.398f }
-        }, false, Color.FromArgb(255, 238, 215), Color.FromArgb(189, 191, 194), new PointF(6.89f, 4.145f), new PointF(6.843f, 2.682f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 8.08f, 3.438f, 8.092f, 4.035f, 8.48f, 4.509f, 8.943f, 4.498f, 9.406f, 4.486f, 9.77f, 3.994f, 9.759f, 3.392f, 9.747f, 2.796f, 9.36f, 2.321f, 8.896f, 2.333f, 8.433f, 2.344f, 8.063f, 2.842f, 8.08f, 3.438f }
-        }, false, Color.FromArgb(255, 238, 215), Color.FromArgb(189, 191, 194), new PointF(8.918f, 4.184f), new PointF(8.918f, 2.632f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 8.462f, 3.571f, 8.457f, 3.901f, 8.619f, 4.168f, 8.833f, 4.168f, 9.041f, 4.168f, 9.221f, 3.901f, 9.226f, 3.577f, 9.232f, 3.247f, 9.07f, 2.981f, 8.856f, 2.981f, 8.642f, 2.981f, 8.468f, 3.247f, 8.462f, 3.571f },
-            new float[] { 7.125f, 3.577f, 7.154f, 3.849f, 7.05f, 4.081f, 6.899f, 4.104f, 6.749f, 4.121f, 6.604f, 3.919f, 6.575f, 3.647f, 6.546f, 3.375f, 6.651f, 3.143f, 6.801f, 3.12f, 6.952f, 3.103f, 7.096f, 3.305f, 7.125f, 3.577f }
-        }, false, Color.FromArgb(0, 0, 0), Color.Empty, PointF.Empty, PointF.Empty, Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 8.549f, 3.386f, 8.532f, 3.571f, 8.619f, 3.722f, 8.74f, 3.734f, 8.862f, 3.745f, 8.978f, 3.6f, 8.995f, 3.421f, 9.012f, 3.236f, 8.925f, 3.085f, 8.804f, 3.074f, 8.682f, 3.062f, 8.567f, 3.207f, 8.549f, 3.386f }
-        }, false, Color.FromArgb(166, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(8.79f, 3.094f), new PointF(8.754f, 3.693f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 6.998f, 3.433f, 7.015f, 3.583f, 6.952f, 3.716f, 6.859f, 3.728f, 6.766f, 3.739f, 6.679f, 3.624f, 6.662f, 3.467f, 6.645f, 3.317f, 6.708f, 3.184f, 6.801f, 3.172f, 6.894f, 3.16f, 6.98f, 3.282f, 6.998f, 3.433f }
-        }, false, Color.FromArgb(166, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(6.815f, 3.203f), new PointF(6.846f, 3.692f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 5.174f, 9.117f, 5.585f, 8.185f, 6.459f, 6.547f, 6.477f, 5.279f, 6.477f, 4.272f, 9.493f, 4.029f, 9.736f, 5.036f, 9.979f, 6.043f, 10.592f, 7.548f, 10.986f, 8.278f, 11.38f, 9.001f, 12.52f, 11.311f, 11.304f, 13.325f, 10.21f, 15.108f, 6.894f, 16.52f, 5.122f, 13.082f, 4.52f, 11.89f, 4.63f, 10.414f, 5.174f, 9.117f }
-        }, false, Color.FromArgb(255, 238, 215), Color.FromArgb(189, 191, 194), new PointF(8.279f, 14.069f), new PointF(8.279f, 8.774f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 4.804f, 8.422f, 4.451f, 9.088f, 3.722f, 10.836f, 5.504f, 11.791f, 7.42f, 12.81f, 7.415f, 14.9f, 5.111f, 13.904f, 3.004f, 13.007f, 3.936f, 9.372f, 4.526f, 8.503f, 4.908f, 7.896f, 5.487f, 7.149f, 4.804f, 8.422f }
-        }, false, Color.FromArgb(255, 238, 215), Color.FromArgb(189, 191, 194), new PointF(5.457f, 14.139f), new PointF(5.125f, 9.238f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 10.558f, 9.47f, 10.558f, 10.489f, 9.579f, 11.809f, 7.901f, 11.797f, 6.17f, 11.809f, 5.435f, 10.489f, 5.435f, 9.47f, 5.435f, 8.451f, 6.581f, 7.623f, 7.993f, 7.623f, 9.412f, 7.629f, 10.558f, 8.451f, 10.558f, 9.47f }
-        }, false, Color.FromArgb(204, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(7.988f, 8.176f), new PointF(8.009f, 11.575f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 9.643f, 6.269f, 9.626f, 7.322f, 8.937f, 7.571f, 8.069f, 7.571f, 7.2f, 7.571f, 6.569f, 7.415f, 6.494f, 6.269f, 6.494f, 5.551f, 7.2f, 5.134f, 8.069f, 5.134f, 8.937f, 5.129f, 9.643f, 5.545f, 9.643f, 6.269f }
-        }, false, Color.FromArgb(166, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(8.066f, 6.044f), new PointF(8.092f, 7.395f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 4.393f, 7.89f, 4.96f, 7.027f, 6.158f, 5.702f, 4.619f, 8.075f, 3.368f, 10.031f, 4.156f, 11.288f, 4.561f, 11.635f, 5.73f, 12.677f, 5.684f, 13.377f, 4.763f, 12.827f, 2.79f, 11.652f, 3.201f, 9.673f, 4.393f, 7.89f }
-        }, false, Color.FromArgb(166, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(4.416f, 6.89f), new PointF(4.416f, 11.84f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 12.607f, 8.243f, 12.115f, 7.23f, 10.552f, 4.66f, 12.682f, 7.647f, 14.621f, 10.35f, 13.261f, 12.231f, 13.018f, 12.416f, 12.775f, 12.602f, 11.959f, 12.978f, 12.196f, 12.324f, 12.439f, 11.67f, 13.643f, 10.431f, 12.607f, 8.243f }
-        }, false, Color.FromArgb(166, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(12.645f, 6.402f), new PointF(12.645f, 10.875f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 13.406f, 11.855f, 13.209f, 12.225f, 12.387f, 12.822f, 11.837f, 12.665f, 11.281f, 12.515f, 11.027f, 11.67f, 11.137f, 11.027f, 11.241f, 10.309f, 11.837f, 10.269f, 12.59f, 10.628f, 13.4f, 11.027f, 13.643f, 11.363f, 13.406f, 11.855f }
-        }, false, Color.FromArgb(255, 238, 215), Color.FromArgb(189, 191, 194), new PointF(12.359f, 13.673f), new PointF(12.245f, 8.931f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 12.543f, 14.373f, 14.014f, 12.202f, 12.92f, 12.22f, 12.549f, 12.052f, 12.179f, 11.878f, 11.791f, 11.536f, 11.357f, 11.774f, 10.922f, 12.017f, 10.899f, 12.642f, 10.888f, 13.464f, 10.87f, 14.055f, 10.378f, 15.044f, 10.674f, 15.594f, 11.032f, 16.237f, 11.901f, 15.305f, 12.543f, 14.373f }
-        }, false, Color.FromArgb(166, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(12.194f, 10.985f), new PointF(11.89f, 14.412f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 3.664f, 14.685f, 1.464f, 13.261f, 2.494f, 12.775f, 2.824f, 12.549f, 3.224f, 12.26f, 3.23f, 11.704f, 3.722f, 11.756f, 4.214f, 11.809f, 4.503f, 12.416f, 4.833f, 13.169f, 5.076f, 13.707f, 5.921f, 14.425f, 5.857f, 15.044f, 5.776f, 15.774f, 4.613f, 15.293f, 3.664f, 14.685f }
-        }, false, Color.FromArgb(166, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(3.997f, 11.814f), new PointF(4.125f, 15.569f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 13.278f, 11.837f, 13.105f, 12.139f, 12.399f, 12.613f, 11.93f, 12.486f, 11.449f, 12.364f, 11.229f, 11.687f, 11.328f, 11.178f, 11.414f, 10.599f, 11.93f, 10.57f, 12.578f, 10.859f, 13.267f, 11.172f, 13.481f, 11.438f, 13.278f, 11.837f }
-        }, false, Color.FromArgb(0, 0, 0), Color.Empty, PointF.Empty, PointF.Empty, Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 12.804f, 11.67f, 12.694f, 11.878f, 12.231f, 12.208f, 11.906f, 12.121f, 11.582f, 12.034f, 11.42f, 11.565f, 11.472f, 11.212f, 11.519f, 10.813f, 11.866f, 10.79f, 12.306f, 10.987f, 12.781f, 11.207f, 12.931f, 11.392f, 12.804f, 11.67f }
-        }, false, Color.FromArgb(166, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(12.065f, 10.924f), new PointF(12.253f, 12.044f), Color.Empty),
-        new TabIconShape(new float[][] {
-            new float[] { 7.177f, 4.058f, 7.293f, 3.954f, 7.658f, 3.67f, 8.138f, 3.959f, 8.242f, 4.017f, 8.347f, 4.081f, 8.497f, 4.168f, 8.804f, 4.347f, 8.653f, 4.608f, 8.283f, 4.77f, 8.115f, 4.839f, 7.837f, 4.99f, 7.629f, 4.978f, 7.397f, 4.955f, 7.241f, 4.804f, 7.09f, 4.706f, 6.807f, 4.521f, 6.824f, 4.364f, 6.957f, 4.243f, 7.056f, 4.15f, 7.166f, 4.063f, 7.177f, 4.058f }
-        }, false, Color.FromArgb(166, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), new PointF(7.767f, 3.869f), new PointF(7.758f, 4.911f), Color.Empty),
+            new float[] { 10.093f, 5.083f, 9.757f, 5.307f, 8.694f, 5.915f, 8.534f, 6.035f, 8.222f, 6.283f, 7.934f, 6.267f, 7.622f, 6.027f, 7.462f, 5.899f, 6.398f, 5.291f, 6.063f, 5.075f, 5.679f, 4.828f, 5.703f, 4.516f, 6.127f, 4.34f, 7.438f, 3.788f, 8.75f, 3.828f, 10.053f, 4.364f, 10.445f, 4.532f, 10.461f, 4.844f, 10.093f, 5.083f },
+            new float[] { 15.867f, 10.906f, 15.124f, 9.234f, 14.108f, 7.715f, 12.796f, 6.379f, 12.391f, 5.958f, 12.099f, 5.441f, 11.949f, 4.876f, 11.869f, 4.612f, 11.813f, 4.34f, 11.757f, 4.068f, 11.597f, 3.364f, 11.525f, 2.644f, 11.197f, 1.98f, 10.613f, 0.717f, 9.597f, 0.061f, 8.126f, 0.005f, 6.678f, 0.045f, 5.599f, 0.653f, 4.967f, 1.924f, 4.799f, 2.268f, 4.679f, 2.628f, 4.599f, 2.996f, 4.463f, 3.604f, 4.343f, 4.236f, 4.199f, 4.852f, 4.079f, 5.371f, 3.839f, 5.819f, 3.431f, 6.219f, 2.144f, 7.475f, 1.112f, 8.914f, 0.328f, 10.498f, 0.217f, 10.73f, 0.105f, 10.962f, 0.033f, 11.201f, -0.119f, 11.729f, 0.264f, 12.097f, 0.824f, 11.969f, 1.176f, 11.897f, 1.528f, 11.825f, 1.864f, 11.721f, 2.192f, 11.601f, 2.32f, 11.681f, 2.4f, 12.001f, 2.92f, 13.721f, 4.055f, 14.928f, 5.791f, 15.6f, 9.086f, 16.848f, 12.932f, 15.072f, 13.764f, 11.937f, 13.82f, 11.721f, 13.9f, 11.641f, 14.14f, 11.721f, 14.508f, 11.833f, 14.884f, 11.913f, 15.26f, 12.001f, 15.651f, 12.073f, 15.939f, 11.873f, 15.995f, 11.489f, 16.019f, 11.281f, 15.947f, 11.097f, 15.867f, 10.906f }
+        }, false, Color.FromArgb(245, 204, 101), Color.Empty, PointF.Empty, PointF.Empty, Color.Empty),
     };
     internal static readonly TabIconShape[] Floe = {
         new TabIconShape(new float[][] {
