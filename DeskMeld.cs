@@ -987,6 +987,8 @@ internal sealed class MainForm : Form
     private readonly ToolTip tooltips = new ToolTip();
     private readonly System.Windows.Forms.Timer browserMonitor = new System.Windows.Forms.Timer { Interval = 250 };
     private Button maximizeButton;
+    private ApprovalIndicatorButton approvalButton;
+    private AgentApprovalDropdown approvalDropdown;
     private int lastHeaderClickTick;
     private Point lastHeaderClickPoint;
     private Icon appIcon;
@@ -1142,18 +1144,21 @@ internal sealed class MainForm : Form
                 if (startingForTerminal) initialTerminalWorkspace = selectedWorkspace;
             }
         }
+        var windowRuntime = this.runtime;
         Shown += delegate
         {
             startupRestoreReady = true;
             ScheduleStartupPanes();
+            windowRuntime.AgentApprovals.Start();
         };
-        var windowRuntime = this.runtime;
         Activated += delegate { windowRuntime.ActivateWindow(this); };
         browserMonitor.Tick += delegate { RemoveClosedBrowsers(); }; browserMonitor.Start();
         FormClosed += delegate
         {
             windowRuntime.FavoritesChanged -= RuntimeFavoritesChanged;
             windowRuntime.SettingsChanged -= RuntimeSettingsChanged;
+            windowRuntime.AgentApprovals.Changed -= RefreshApprovalButton;
+            if (approvalDropdown != null && !approvalDropdown.IsDisposed) approvalDropdown.Close();
             windowRuntime.UnregisterWindow(this);
             browserMonitor.Dispose();
             if (Icon != null) Icon.Dispose();
@@ -1162,6 +1167,7 @@ internal sealed class MainForm : Form
         };
         windowRuntime.FavoritesChanged += RuntimeFavoritesChanged;
         windowRuntime.SettingsChanged += RuntimeSettingsChanged;
+        windowRuntime.AgentApprovals.Changed += RefreshApprovalButton;
         windowRuntime.RegisterWindow(this);
     }
 
@@ -1169,7 +1175,7 @@ internal sealed class MainForm : Form
     {
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty, Padding = Padding.Empty, BackColor = BackColor }; root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32)); root.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); Controls.Add(root);
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, BackColor = BackColor };
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 196));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 242));
         tabButtons.Dock = DockStyle.None; tabButtons.Margin = Padding.Empty; tabButtons.Padding = new Padding(8, 0, 0, 0); tabButtons.WrapContents = false; tabButtons.AutoScroll = false; tabButtons.BackColor = BackColor;
         tabButtons.MouseDown += HeaderMouseDown;
         headerTabsHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -1195,6 +1201,7 @@ internal sealed class MainForm : Form
         // Leave a wider draggable strip between workspace actions and window controls.
         var captions = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(58, 0, 0, 0), WrapContents = false };
         captions.MouseDown += HeaderMouseDown; captions.DoubleClick += delegate { ToggleMaximize(); };
+        approvalButton = new ApprovalIndicatorButton(); approvalButton.Click += delegate { ShowAgentApprovals(); }; tooltips.SetToolTip(approvalButton, "Agent 审批"); approvalButton.AccessibleName = "Agent 审批"; captions.Controls.Add(approvalButton);
         var minimize = MakeCaption("\uE921", "最小化"); minimize.Click += delegate { WindowState = FormWindowState.Minimized; }; captions.Controls.Add(minimize);
         maximizeButton = MakeCaption("\uE922", "最大化 / 还原"); maximizeButton.Click += delegate { ToggleMaximize(); }; captions.Controls.Add(maximizeButton);
         Resize += delegate { maximizeButton.Text = WindowState == FormWindowState.Maximized ? "\uE923" : "\uE922"; SetIcon(maximizeButton, 10); };
@@ -1217,6 +1224,57 @@ internal sealed class MainForm : Form
             }
         };
         RefreshFavorites();
+    }
+
+    private void RefreshApprovalButton()
+    {
+        if (IsDisposed || Disposing || closing) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke((Action)RefreshApprovalButton); } catch (InvalidOperationException) { }
+            return;
+        }
+        if (approvalButton == null || approvalButton.IsDisposed) return;
+        approvalButton.Count = runtime.AgentApprovals.Approvals.Count;
+        approvalButton.Invalidate();
+        tooltips.SetToolTip(approvalButton, runtime.AgentApprovals.Configured ? "Agent 审批" : "配置 Agent 审批网关");
+        if (approvalDropdown != null && approvalDropdown.Visible) approvalDropdown.RefreshItems();
+    }
+
+    private void ShowAgentApprovals()
+    {
+        if (!runtime.AgentApprovals.Configured && !ShowGatewaySettings()) return;
+        if (approvalDropdown != null && !approvalDropdown.IsDisposed) approvalDropdown.Close();
+        approvalDropdown = new AgentApprovalDropdown(runtime.AgentApprovals, ShowGatewaySettings);
+        approvalDropdown.Show(this);
+        var point = approvalButton.PointToScreen(new Point(approvalButton.Width - approvalDropdown.Width, approvalButton.Height + 6));
+        var area = Screen.FromControl(this).WorkingArea;
+        point.X = Math.Max(area.Left, Math.Min(area.Right - approvalDropdown.Width, point.X));
+        point.Y = Math.Max(area.Top, Math.Min(area.Bottom - approvalDropdown.Height, point.Y));
+        approvalDropdown.Location = point;
+    }
+
+    private bool ShowGatewaySettings()
+    {
+        while (true)
+        {
+            using (var dialog = new AgentGatewaySettingsDialog(runtime.AgentApprovals.Endpoint, runtime.AgentApprovals.Token))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return false;
+                try
+                {
+                    if (String.IsNullOrWhiteSpace(dialog.Endpoint) && String.IsNullOrWhiteSpace(dialog.Token)) runtime.AgentApprovals.ClearConfiguration();
+                    else runtime.AgentApprovals.Configure(dialog.Endpoint, dialog.Token);
+                    WriteSettings();
+                    RefreshApprovalButton();
+                    return true;
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show(this, error.Message, "Agent 审批设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
     }
 
     private static Button MakeButton(string text)

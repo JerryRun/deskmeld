@@ -12,7 +12,8 @@ internal enum WorkspaceTabIcon
     Wsl,
     Floe,
     EdgePrivate,
-    ChromePrivate
+    ChromePrivate,
+    AgentApproval
 }
 
 // All artwork is converted from the open-source SVG files in third-party/tab-icons
@@ -33,6 +34,7 @@ internal static class WorkspaceTabIconRenderer
             case WorkspaceTabIcon.PowerShellAdmin: shapes = WorkspaceTabIconPaths.PowerShellAdmin; break;
             case WorkspaceTabIcon.Wsl: shapes = WorkspaceTabIconPaths.Wsl; break;
             case WorkspaceTabIcon.Floe: shapes = WorkspaceTabIconPaths.Floe; break;
+            case WorkspaceTabIcon.AgentApproval: shapes = WorkspaceTabIconPaths.AgentApproval; break;
             default: return;
         }
         DrawShapes(graphics, shapes, bounds);

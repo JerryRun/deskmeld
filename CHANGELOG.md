@@ -1,12 +1,14 @@
 # 更新记录
 
-## 未发布
+## v0.6.0 - 2026-12-11
 
 - 标签页的 Edge、Chrome、PowerShell、管理员 PowerShell、WSL 和 Floe 图标改用开源图标集的原始图形（Remix Icon、SVG Logos、Devicon、Material Design Icons），替换原先手绘的近似图形。图形路径由 `tools/tab-icons.py` 从 `third-party/tab-icons` 中的 SVG 转换生成，运行时不读取图标文件。
 - 隐私模式的 Edge、Chrome 标签在浏览器图标右下角增加挂锁角标，与普通模式区分；在新建窗格中切换隐私开关时角标即时更新。
 - 终端消息角标改为白色铃铛，显示在标签标题前面。
 - 修复 Floe 会话打开后标签图标不会立即更新的问题。
 - WSL 改用彩色企鹅图标，Floe 改用带 `>_` 提示符的终端图标。
+- 新增 Agent CLI Hub 网关审批面板，查看并答复 Codex、Claude Code 的命令、文件、工具权限审批及 Ask；支持 Ask 多选、网关事件同步和幂等答复。
+- 审批命令内容支持鼠标滚轮查看，隐藏命令框滚动条。
 
 ## v0.5.3 - 2026-12-10
 

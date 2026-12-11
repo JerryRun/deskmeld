@@ -93,6 +93,7 @@ internal sealed class DeskMeldRuntime : IDisposable
     private bool globalControlDown;
     private bool globalShiftDown;
     private bool globalAltDown;
+    internal readonly AgentApprovalService AgentApprovals = new AgentApprovalService();
 
     internal readonly List<FavoriteItem> FavoriteItems = new List<FavoriteItem>();
     internal readonly List<WorkspaceBookmark> WorkspaceFavorites = new List<WorkspaceBookmark>();
@@ -367,6 +368,7 @@ internal sealed class DeskMeldRuntime : IDisposable
                 else if (value.StartsWith(PowerShellSetting, StringComparison.Ordinal))
                     LoadShortcut(value.Substring(PowerShellSetting.Length), shortcut => PowerShellShortcut = shortcut);
             }
+            AgentApprovals.LoadConfiguration(values);
         }
         catch { }
     }
@@ -374,13 +376,19 @@ internal sealed class DeskMeldRuntime : IDisposable
     internal void SaveSettings(Keys broadcast, Keys splitRight, bool autoOpen, Keys splitDown, Keys powerShell)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(settingsFile));
-        File.WriteAllLines(settingsFile, new[] {
+        var lines = new List<string> {
             ((int)splitRight).ToString(),
             ((int)broadcast).ToString(),
             autoOpen.ToString(),
             SplitDownSetting + (int)splitDown,
             PowerShellSetting + (int)powerShell
-        });
+        };
+        if (AgentApprovals.Configured)
+        {
+            lines.Add("gatewayEndpoint=" + AgentApprovals.Endpoint);
+            lines.Add("gatewayToken=" + AgentApprovals.ProtectedToken);
+        }
+        File.WriteAllLines(settingsFile, lines.ToArray());
         BroadcastShortcut = broadcast;
         SplitRightShortcut = splitRight;
         SplitDownShortcut = splitDown;
@@ -469,6 +477,7 @@ internal sealed class DeskMeldRuntime : IDisposable
 
     public void Dispose()
     {
+        AgentApprovals.Dispose();
         sessionTimer.Stop();
         sessionTimer.Dispose();
         DisposeGlobalHooks();

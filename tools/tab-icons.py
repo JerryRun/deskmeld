@@ -39,6 +39,7 @@ ICONS = [
     ('Wsl', [('logos-linux-tux.svg', None, None, None)]),
     ('Floe', [('ri-terminal-box-fill.svg', '#35BFA9', None, None)]),
     ('Bell', [('mdi-bell-outline.svg', '#FFFFFF', None, None)]),
+    ('AgentApproval', [('ri-shield-check-fill.svg', '#E8EEF4', None, None)]),
 ]
 
 TOKEN = re.compile(r'[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?')

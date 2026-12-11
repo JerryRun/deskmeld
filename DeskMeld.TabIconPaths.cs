@@ -197,4 +197,10 @@ internal static class WorkspaceTabIconPaths
             new float[] { 11.81f, 6.857f, 11.81f, 4.724f, 10.133f, 3.048f, 8, 3.048f, 5.867f, 3.048f, 4.19f, 4.724f, 4.19f, 6.857f, 4.19f, 6.857f, 4.19f, 12.19f, 4.19f, 12.19f, 4.19f, 12.19f, 11.81f, 12.19f, 11.81f, 12.19f, 11.81f, 12.19f, 11.81f, 6.857f, 11.81f, 6.857f }
         }, false, Color.FromArgb(255, 255, 255), Color.Empty, PointF.Empty, PointF.Empty, Color.Empty),
     };
+    internal static readonly TabIconShape[] AgentApproval = {
+        new TabIconShape(new float[][] {
+            new float[] { 8, 0, 8, 0, 13.976f, 1.328f, 13.976f, 1.328f, 14.309f, 1.402f, 14.545f, 1.697f, 14.545f, 2.038f, 14.545f, 2.038f, 14.545f, 9.301f, 14.545f, 9.301f, 14.545f, 10.76f, 13.816f, 12.122f, 12.602f, 12.932f, 12.602f, 12.932f, 8, 16, 8, 16, 8, 16, 3.398f, 12.932f, 3.398f, 12.932f, 2.184f, 12.123f, 1.455f, 10.761f, 1.455f, 9.302f, 1.455f, 9.302f, 1.455f, 2.038f, 1.455f, 2.038f, 1.455f, 1.697f, 1.691f, 1.402f, 2.024f, 1.328f, 2.024f, 1.328f, 8, 0, 8, 0 },
+            new float[] { 11.238f, 5.252f, 11.238f, 5.252f, 7.638f, 8.852f, 7.638f, 8.852f, 7.638f, 8.852f, 5.581f, 6.795f, 5.581f, 6.795f, 5.581f, 6.795f, 4.553f, 7.823f, 4.553f, 7.823f, 4.553f, 7.823f, 7.639f, 10.909f, 7.639f, 10.909f, 7.639f, 10.909f, 12.267f, 6.281f, 12.267f, 6.281f, 12.267f, 6.281f, 11.238f, 5.252f, 11.238f, 5.252f }
+        }, false, Color.FromArgb(232, 238, 244), Color.Empty, PointF.Empty, PointF.Empty, Color.Empty),
+    };
 }
